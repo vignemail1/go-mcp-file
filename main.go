@@ -106,6 +106,8 @@ type StatusOutput struct {
 	Status string `json:"status"`
 }
 
+var version = "dev"
+
 func main() {
 	name := flag.String("config", "config.json", "configuration JSON file")
 	stdio := flag.Bool("stdio", false, "use MCP stdio transport instead of HTTP")
@@ -159,7 +161,7 @@ func main() {
 	if *stdio {
 		serverOptions.Logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 	}
-	s := mcp.NewServer(&mcp.Implementation{Name: "go-mcp-file", Version: "0.1.0"}, serverOptions)
+	s := mcp.NewServer(&mcp.Implementation{Name: "go-mcp-file", Version: version}, serverOptions)
 	mcp.AddTool(s, &mcp.Tool{Name: "read_file", Description: "Read a bounded range from a regular file inside base_dir with SHA-256 and metadata; binary content requires base64"}, func(ctx context.Context, r *mcp.CallToolRequest, in ReadInput) (result *mcp.CallToolResult, output any, callErr error) {
 		event := auditEvent(auditLog, r, "read", in.Path)
 		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
