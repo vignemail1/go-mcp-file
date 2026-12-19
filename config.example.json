@@ -1,0 +1,8 @@
+{
+  "base_dir": "/absolute/path/to/shared-files",
+  "listen": "127.0.0.1:8080",
+  "auth_token_env": "MCP_FILE_TOKEN",
+  "max_file_bytes": 10485760,
+  "max_list_entries": 1000,
+  "allowed_origins": []
+}

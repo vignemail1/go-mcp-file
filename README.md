@@ -1,0 +1,50 @@
+# go-mcp-file
+
+Serveur **MCP Streamable HTTP en Go** exposant uniquement les fichiers d’un dossier configuré, avec les outils `read_file`, `list_file`, `write_file` et `delete_file`.
+
+## Démarrage
+
+Go 1.25+ est requis.
+
+```sh
+cp config.example.json config.json
+# Modifier base_dir (chemin absolu, existant, différent de la racine).
+go run . -config config.json
+```
+
+Endpoint MCP : `http://127.0.0.1:8080/mcp`. Santé : `/healthz`.
+
+Pour écouter hors loopback, définir `auth_token_env` et le secret dans cette variable d’environnement. Le client envoie alors `Authorization: Bearer <secret>`. Utiliser TLS via un reverse proxy et renseigner `allowed_origins` pour les clients navigateur. `*` est déconseillé.
+
+## Outils
+
+- `read_file`: `path`, `encoding` (`utf8` par défaut ou `base64`).
+- `list_file`: `path` optionnel, `recursive` (faux par défaut), résultat JSON.
+- `write_file`: `path`, `content`, `encoding`, `overwrite` (faux par défaut), `create_parents` (faux par défaut). Écriture atomique en mode 0600.
+- `delete_file`: `path`; fichiers réguliers uniquement, jamais les dossiers ou liens.
+
+Les chemins sont relatifs au dossier racine et utilisent `/`. Les chemins absolus, `..`, les liens symboliques et les fichiers spéciaux sont refusés. Les lectures/écritures sont bornées par `max_file_bytes` et les listings par `max_list_entries`.
+
+## Confinement natif obligatoire
+
+Le serveur se relance dans un bac à sable avant d’ouvrir le socket. Il refuse de démarrer si le mécanisme n’est pas disponible ; il n’existe pas de repli non confiné.
+
+| OS | Mécanisme | Prérequis |
+|---|---|---|
+| Linux | Landlock LSM ABI 2+, `no_new_privs` | noyau 5.19+, Landlock actif |
+| macOS | Seatbelt via `/usr/bin/sandbox-exec` | `sandbox-exec` disponible |
+| Windows | AppContainer sans capabilities + ACL NTFS | Windows 10/Server 2016+, droits de modifier les ACL du dossier et de ses parents |
+
+Sous Windows, le lanceur ajoute temporairement des ACE pour un SID AppContainer unique : traversée seule sur les parents et accès au dossier racine. Les droits sont hérités par les nouveaux fichiers. Des ACL existantes non héritables peuvent rendre certains fichiers inaccessibles (échec fermé voulu). Ne pas utiliser un compte administrateur et sauvegarder/tester les ACL avant production.
+
+Ces mécanismes restreignent le système de fichiers, pas le réseau. Toute personne autorisée à appeler les outils peut modifier les fichiers du dossier : appliquer le principe du moindre privilège.
+
+## Vérifications
+
+```sh
+go test ./...
+go vet ./...
+go build ./...
+```
+
+La CI compile et teste sur Ubuntu, macOS et Windows. Les tests unitaires couvrent le cycle de vie, les traversées et les liens symboliques ; le confinement réel doit également être testé sur la machine de déploiement.

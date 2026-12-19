@@ -1,0 +1,5 @@
+/go-mcp-file
+/go-mcp-file.exe
+/config.json
+*.log
+.DS_Store
