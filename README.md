@@ -69,3 +69,11 @@ HTTP resource controls have bounded safe defaults and can be tuned in `config.ex
 ## Structured security audit
 
 File-tool requests are emitted as one JSON object per line to stderr by default. Set `audit_file` to an append-only log path to use a file; the server creates/forces it to mode 0600 and fails startup if it cannot open it. Events include UTC timestamp, operation, request ID, peer address, a process-keyed caller token fingerprint, relative path, outcome/error code, and byte count where available. Raw bearer tokens, file content, base64, and host absolute paths are not logged.
+
+### Métadonnées et recherche bornée
+
+- `stat_file`: `path`, `hash` facultatif. Renvoie taille, mode, modifié en UTC et, si demandé, SHA-256 limité à `max_file_bytes` (champ `hash_truncated` indique un fichier plus grand).
+- `search_files`: `path` (racine facultative), motif glob `pattern` (nom de fichier ou chemin relatif), `limit` optionnel. Respecte `max_list_depth`, `max_list_work` et `max_list_entries`; aucun curseur de page n'est émis.
+- `search_content`: `path`, chaîne littérale UTF-8 `query`, `limit`, `context_bytes` (0–512). Les fichiers binaires sont ignorés; aucun motif regex n'est accepté. Le nombre de fichiers lus, la profondeur et le travail sont bornés; chaque fichier est plafonné à 1 Mio (ou `max_file_bytes` si plus petit), et les fichiers dépassant cette limite sont ignorés avec `truncated=true`.
+
+`stat_file` et `search_content` exigent `permissions.read`; `search_files` exige `permissions.list`. Ces outils sont en lecture seule et produisent des événements d'audit.
