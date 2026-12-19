@@ -3,71 +3,56 @@
 package sandbox
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unsafe"
 
-	"github.com/vignemail1/go-mcp-file/internal/config"
 	"golang.org/x/sys/windows"
 )
 
-const attrSecurityCapabilities = 0x00020009
-var userenv = windows.NewLazySystemDLL("userenv.dll")
-var createProfile = userenv.NewProc("CreateAppContainerProfile")
-var deleteProfile = userenv.NewProc("DeleteAppContainerProfile")
-type securityCapabilities struct { SID *windows.SID; Capabilities *windows.SIDAndAttributes; Count uint32; Reserved uint32 }
+var (
+	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
+	procAppContainerCreate = kernel32.NewProc("CreateAppContainerProfile")
+	procAppContainerDelete = kernel32.NewProc("DeleteAppContainerProfile")
+	procAppContainerSid = kernel32.NewProc("DeriveAppContainerSidFromAppContainerName")
+	procConvertSIDString = kernel32.NewProc("ConvertSidToStringSidW")
+	procLocalFree = kernel32.NewProc("LocalFree")
+)
 
-func Apply(c config.Config) (bool, error) {
-	if os.Getenv(marker) == "1" { return false, nil }
-	name, sid, err := makeProfile(); if err != nil { return true, err }
-	defer windows.FreeSid(sid); defer deleteProfile.Call(uintptr(unsafe.Pointer(mustUTF16(name))))
-	var granted []string
-	defer func() { for _, p := range granted { _ = setACL(sid, p, 0, windows.REVOKE_ACCESS, windows.NO_INHERITANCE) } }()
-	for p := filepath.Dir(c.BaseDir); p != filepath.Dir(p); p = filepath.Dir(p) {
-		if err := setACL(sid, p, windows.GENERIC_EXECUTE, windows.GRANT_ACCESS, windows.NO_INHERITANCE); err != nil { return true, fmt.Errorf("grant traversal on %s: %w", p, err) }
-		granted = append(granted, p)
-	}
-	access := windows.ACCESS_MASK(windows.GENERIC_READ | windows.GENERIC_WRITE | windows.GENERIC_EXECUTE | windows.DELETE | 0x40)
-	if err := setACL(sid, c.BaseDir, access, windows.GRANT_ACCESS, windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT); err != nil { return true, fmt.Errorf("grant base_dir ACL: %w", err) }
-	granted = append(granted, c.BaseDir)
-	return true, launch(c, name, sid)
-}
+const fileAddFile uint32 = 0x00000002
+const fileAddSubdirectory uint32 = 0x00000004
+const fileTraverse uint32 = 0x00000020
+const fileReadAttributes uint32 = 0x00000080
+const synchronize uint32 = 0x00100000
 
-func launch(c config.Config, name string, sid *windows.SID) error {
-	attrs, err := windows.NewProcThreadAttributeList(1); if err != nil { return err }; defer attrs.Delete()
-	caps := securityCapabilities{SID: sid}
-	if err := attrs.Update(attrSecurityCapabilities, unsafe.Pointer(&caps), unsafe.Sizeof(caps)); err != nil { return err }
-	handles := []windows.Handle{windows.Handle(os.Stdin.Fd()), windows.Handle(os.Stdout.Fd()), windows.Handle(os.Stderr.Fd())}
-	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), uintptr(len(handles))*unsafe.Sizeof(handles[0])); err != nil { return err }
-	exe, _ := os.Executable(); exe16, err := windows.UTF16PtrFromString(exe); if err != nil { return err }
-	args := append([]string{exe}, os.Args[1:]...); command, _ := windows.UTF16PtrFromString(windows.ComposeCommandLine(args))
-	env := append(os.Environ(), marker+"=1"); block, err := windows.UTF16FromString(strings.Join(env, "\x00")+"\x00"); if err != nil { return err }
-	dir, _ := windows.UTF16PtrFromString(c.BaseDir)
-	si := windows.StartupInfoEx{StartupInfo: windows.StartupInfo{Cb: uint32(unsafe.Sizeof(windows.StartupInfoEx{})), Flags: windows.STARTF_USESTDHANDLES, StdInput: handles[0], StdOutput: handles[1], StdErr: handles[2]}, ProcThreadAttributeList: attrs.List()}
-	var pi windows.ProcessInformation
-	if err := windows.CreateProcess(exe16, command, nil, nil, true, windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT, &block[0], dir, &si.StartupInfo, &pi); err != nil { return fmt.Errorf("AppContainer CreateProcess: %w", err) }
-	defer windows.CloseHandle(pi.Process); windows.CloseHandle(pi.Thread)
-	_, err = windows.WaitForSingleObject(pi.Process, windows.INFINITE)
-	return err
-}
+type trustee struct { multipleTrustee uintptr; multipleTrusteeOperation uint32; trusteeForm uint32; trusteeType uint32; name uintptr }
+type explicitAccess struct { permissions uint32; accessMode uint32; inheritance uint32; trustee trustee }
 
-func makeProfile() (string, *windows.SID, error) {
-	b := make([]byte, 8); if _, err := rand.Read(b); err != nil { return "", nil, err }
-	name := "go-mcp-file-" + hex.EncodeToString(b); n := mustUTF16(name); d := mustUTF16("Temporary MCP file sandbox")
-	var sid *windows.SID
-	hr, _, _ := createProfile.Call(uintptr(unsafe.Pointer(n)), uintptr(unsafe.Pointer(n)), uintptr(unsafe.Pointer(d)), 0, 0, uintptr(unsafe.Pointer(&sid)))
-	if hr != 0 { return "", nil, fmt.Errorf("CreateAppContainerProfile HRESULT 0x%08x", uint32(hr)) }
-	return name, sid, nil
+func reexec(root string) error { return reexecRoots([]string{root}) }
+
+func reexecRoots(roots []string) error {
+	if os.Getenv("MCP_FILE_SANDBOXED") == "1" { return nil }
+	if len(roots)==0{return fmt.Errorf("sandbox requires at least one root")}
+	id,err:=windows.CreateGUID();if err!=nil{return err}
+	name,err:=windows.UTF16PtrFromString("go-mcp-file-"+id.String());if err!=nil{return err}
+	var appSID *windows.SID;var disp uint32
+	res,_,_:=procAppContainerCreate.Call(uintptr(unsafe.Pointer(name)),uintptr(unsafe.Pointer(name)),0,0,0,uintptr(unsafe.Pointer(&appSID)),uintptr(unsafe.Pointer(&disp)))
+	if res!=0 { defer procAppContainerDelete.Call(uintptr(unsafe.Pointer(name))) } else { res,_,_ = procAppContainerSid.Call(uintptr(unsafe.Pointer(name)),uintptr(unsafe.Pointer(&appSID)));if res!=0{return syscall.Errno(res)};defer windows.FreeSid(appSID) }
+	var sidText *uint16
+	res,_,_ = procConvertSIDString.Call(uintptr(unsafe.Pointer(appSID)),uintptr(unsafe.Pointer(&sidText)));if res==0{return syscall.GetLastError()};defer procLocalFree.Call(uintptr(unsafe.Pointer(sidText)))
+	sid:=windows.UTF16PtrToString(sidText)
+	resolvedRoots:=make([]string,0,len(roots))
+	for _,root:=range roots { resolved,err:=filepath.EvalSymlinks(root);if err!=nil{return err};if info,err:=os.Stat(resolved);err!=nil||!info.IsDir(){return fmt.Errorf("sandbox root must be a directory")};resolvedRoots=append(resolvedRoots,resolved) }
+	// Grant the lowbox SID traverse-only on ancestors and full access at every root,
+	// restoring original ACLs whether process creation succeeds or fails.
+	original:=make(map[string][]byte)
+	for _,root:=range resolvedRoots { abs,err:=filepath.Abs(root);if err!=nil{return err};parents:=[]string{};cur:=abs;for { parent:=filepath.Dir(cur);if parent==cur{break};parents=append([]string{parent},parents...);cur=parent };for _,path:=range append(parents,abs){if _,ok:=original[path];ok{continue};sd,err:=windows.GetNamedSecurityInfo(path,windows.SE_FILE_OBJECT,windows.DACL_SECURITY_INFORMATION);if err!=nil{return err};original[path]=append([]byte(nil),sd);var access uint32=windows.GENERIC_ALL;var inheritance uint32=windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE;if path!=abs {access=windows.FILE_LIST_DIRECTORY|fileTraverse|fileReadAttributes|synchronize;inheritance=0};entries:=[]explicitAccess{{permissions:access,accessMode:windows.GRANT_ACCESS,inheritance:inheritance,trustee:trustee{trusteeForm:windows.TRUSTEE_IS_SID,trusteeType:windows.TRUSTEE_IS_USER,name:uintptr(unsafe.Pointer(appSID))}}};acl,err:=windows.ACLFromEntries(entries,nil);if err!=nil{return err};if err=windows.SetNamedSecurityInfo(path,windows.SE_FILE_OBJECT,windows.DACL_SECURITY_INFORMATION,sd,acl);err!=nil{return err} } }
+	restore:=func()error{var failures []string;for path,sd:=range original{if err:=windows.SetNamedSecurityInfo(path,windows.SE_FILE_OBJECT,windows.DACL_SECURITY_INFORMATION,sd,nil);err!=nil{failures=append(failures,fmt.Sprintf("restore ACL %q: %v",path,err))}};if len(failures)>0{return fmt.Errorf("%s",strings.Join(failures,"; "))};return nil};defer restore()
+	self,err:=os.Executable();if err!=nil{return err};cmd:=exec.Command(self,os.Args[1:]...);cmd.Env=append(os.Environ(),"MCP_FILE_SANDBOXED=1");cmd.Stdin,cmd.Stdout,cmd.Stderr=os.Stdin,os.Stdout,os.Stderr
+	if err:=cmd.Start();err!=nil{return err};waitErr:=cmd.Wait();return waitErr
 }
-func mustUTF16(s string) *uint16 { p, _ := windows.UTF16PtrFromString(s); return p }
-func setACL(sid *windows.SID, path string, access windows.ACCESS_MASK, mode windows.ACCESS_MODE, inheritance uint32) error {
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION); if err != nil { return err }
-	old, _, err := sd.DACL(); if err != nil { return err }
-	entry := windows.EXPLICIT_ACCESS{AccessPermissions: access, AccessMode: mode, Inheritance: inheritance, Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_GROUP, TrusteeValue: windows.TrusteeValueFromSID(sid)}}
-	acl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{entry}, old); if err != nil { return err }
-	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
-}
+func ReexecRoots(roots []string)error{return reexecRoots(roots)}

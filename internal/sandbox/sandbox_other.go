@@ -2,8 +2,7 @@
 
 package sandbox
 
-import (
-	"errors"
-	"github.com/vignemail1/go-mcp-file/internal/config"
-)
-func Apply(config.Config) (bool, error) { return true, errors.New("no native sandbox is supported on this operating system") }
+import "fmt"
+
+func reexec(root string) error { return fmt.Errorf("native sandbox is unavailable on this platform") }
+func ReexecRoots(roots []string) error { return fmt.Errorf("native sandbox is unavailable on this platform") }

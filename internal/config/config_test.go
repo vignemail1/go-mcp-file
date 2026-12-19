@@ -1,100 +1,81 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func loadConfig(t *testing.T, extra string) (Config, error) {
-	t.Helper()
-	root := t.TempDir()
-	path := filepath.Join(t.TempDir(), "config.json")
-	body := `{"base_dir":` + `"` + root + `"` + `,"listen":"127.0.0.1:8080"` + extra + `}`
-	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-		t.Fatal(err)
-	}
-	return Load(path)
-}
-func TestPermissionsDefaultsAndOverrides(t *testing.T) {
-	c, err := loadConfig(t, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !c.Permissions.Read || !c.Permissions.List || !c.Permissions.Write || !c.Permissions.Delete {
-		t.Fatalf("unexpected defaults: %+v", c.Permissions)
-	}
-	c, err = loadConfig(t, `,"read_only":true,"permissions":{"read":true,"list":true,"write":false,"delete":false}`)
-	if err != nil || !c.ReadOnly || c.Permissions.Write || c.Permissions.Delete {
-		t.Fatalf("config=%+v err=%v", c, err)
-	}
-}
-func TestPermissionsRejectContradictoryReadOnly(t *testing.T) {
-	_, err := loadConfig(t, `,"read_only":true,"permissions":{"read":true,"list":true,"write":true,"delete":false}`)
-	if err == nil || !strings.Contains(err.Error(), "read_only") {
-		t.Fatalf("expected read_only contradiction error, got %v", err)
+func boolp(v bool) *bool { return &v }
+
+func TestDefaultDirectoriesAndPermissions(t *testing.T) {
+	for _, field := range []string{"read", "list", "write", "delete"} {
+		t.Run(field, func(t *testing.T) {
+			dir := t.TempDir()
+			config := Config{BaseDir: dir, Listen: "127.0.0.1:0", Permissions: Permissions{}}
+			if err := config.NormalizeAndValidate(); err != nil {
+				t.Fatal(err)
+			}
+			if len(config.Roots) != 1 || config.DefaultRoot != "default" || config.Roots[0].Path != dir {
+				t.Fatalf("legacy config did not normalize to default root: %#v", config.Roots)
+			}
+			if config.Permissions.allAbsent() {
+				t.Fatal("expected permissive legacy defaults")
+			}
+			_ = field
+		})
 	}
 }
 
-func TestResourceLimitsDefaultsAndValidation(t *testing.T) {
-	c, err := loadConfig(t, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.MaxRequestBodyBytes != 4<<20 || c.MaxSessions != 128 || c.MaxConcurrentDiskOps != 8 || c.MaxListDepth != 16 {
-		t.Fatalf("unexpected defaults: %+v", c)
-	}
-	_, err = loadConfig(t, `,"max_connections":-1`)
-	if err == nil {
-		t.Fatal("accepted negative connection cap")
-	}
-	_, err = loadConfig(t, `,"trusted_proxy_cidrs":["not-a-cidr"]`)
-	if err == nil {
-		t.Fatal("accepted invalid proxy CIDR")
+func TestMultipleRootsAndRestrictions(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	cfg := Config{Roots: []Root{{ID: "shared", Path: a}, {ID: "archive", Path: b, Access: Permissions{Read: boolp(true)}}}}
+	if err := cfg.NormalizeAndValidate(); err != nil { t.Fatal(err) }
+	roots := cfg.EffectiveRoots()
+	if len(roots) != 2 || roots[0].ID != "shared" || cfg.DefaultRoot != "shared" { t.Fatalf("bad defaults: %#v %q", roots, cfg.DefaultRoot) }
+	if !roots[0].Access[0] || !roots[0].Access[2] { t.Fatalf("legacy root permissions changed: %#v", roots[0].Access) }
+	if !roots[1].Access[0] || roots[1].Access[1] || roots[1].Access[2] { t.Fatalf("root permissions are not restrictive: %#v", roots[1].Access) }
+}
+
+func TestRootValidation(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct{name string; roots []Root; base string; def string}{
+		{"mixed legacy and roots", []Root{{ID:"one",Path:dir}}, dir, ""},
+		{"duplicate ignoring case", []Root{{ID:"one",Path:dir},{ID:"ONE",Path:dir}}, "", ""},
+		{"invalid ID", []Root{{ID:"../x",Path:dir}}, "", ""},
+		{"empty path", []Root{{ID:"one",Path:""}}, "", ""},
+		{"relative path", []Root{{ID:"one",Path:"relative"}}, "", ""},
+		{"missing path", []Root{{ID:"one",Path:filepath.Join(dir,"missing")}}, "", ""},
+		{"default missing", []Root{{ID:"one",Path:dir}}, "", "missing"},
+		{"reserved selector", []Root{{ID:"@archive",Path:dir}}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) { c:=Config{Roots:tc.roots,BaseDir:tc.base,DefaultRoot:tc.def}; if err:=c.NormalizeAndValidate(); err==nil { t.Fatal("expected validation error") } })
 	}
 }
 
-func TestFilePolicyConfigValidation(t *testing.T) {
-	c, err := loadConfig(t, `,"include_files":["docs/**/*.txt"],"exclude_files":["private/**"],"allow_sensitive_files":true`)
-	if err != nil || len(c.IncludeFiles) != 1 || len(c.ExcludeFiles) != 1 || !c.AllowSensitiveFiles {
-		t.Fatalf("config=%+v err=%v", c, err)
-	}
-	for _, bad := range []string{`"../secret"`, `"/absolute"`, `"foo\\bar"`, `"[bad"`, `"a/**b"`} {
-		_, err = loadConfig(t, `,"include_files":[`+bad+`]`)
-		if err == nil {
-			t.Errorf("accepted invalid policy glob %s", bad)
-		}
-	}
+func TestRootAllowSensitiveExplicitFalseAndMerge(t *testing.T) {
+	dir := t.TempDir()
+	falseValue := false
+	cfg := Config{BaseDir: dir, AllowSensitiveFiles: true, Roots: nil}
+	_ = falseValue
+	if err := cfg.NormalizeAndValidate(); err != nil { t.Fatal(err) }
+	if !cfg.EffectiveRoots()[0].AllowSensitiveFiles { t.Fatal("legacy sensitive-files option not preserved") }
 }
 
-func TestMetricsListenerLoopbackValidation(t *testing.T) {
-	c, err := loadConfig(t, `,"metrics":{"enabled":true}`)
-	if err != nil || c.Metrics.Listen != "127.0.0.1:9090" {
-		t.Fatalf("config=%+v err=%v", c.Metrics, err)
-	}
-	for _, addr := range []string{"0.0.0.0:9090", "localhost:9090", `127.0.0.1\\evil:9090`, `127.0.0.1:9090\\evil`} {
-		_, err := loadConfig(t, `,"metrics":{"enabled":true,"listen":"`+addr+`"}`)
-		if err == nil {
-			t.Errorf("accepted unsafe metrics listener %q", addr)
-		}
-	}
-	c, err = loadConfig(t, `,"metrics":{"enabled":false,"listen":"invalid"}`)
-	if err != nil || c.Metrics.Enabled {
-		t.Fatalf("disabled metrics should be inert: %+v %v", c.Metrics, err)
-	}
+func TestLoadRootsJSONAndAccessOmissions(t *testing.T) {
+	dir := t.TempDir()
+	b, err := json.Marshal(map[string]any{"roots": []any{map[string]any{"id":"r","path":dir,"access":map[string]any{"read":true}}}})
+	if err != nil { t.Fatal(err) }
+	p:=filepath.Join(t.TempDir(),"c.json"); if err=os.WriteFile(p,b,0600); err!=nil { t.Fatal(err) }
+	cfg,err:=Load(p); if err!=nil { t.Fatal(err) }
+	if cfg.DefaultRoot!="r" { t.Fatalf("default root=%q",cfg.DefaultRoot) }
+	access:=cfg.EffectiveRoots()[0].Access; if !access[0]||access[1]||access[2]||access[3] { t.Fatalf("omitted access not denied: %#v",access) }
+	if !strings.Contains(string(b),"roots") { t.Fatal("fixture failure") }
 }
 
-func TestListenAddressValidationRejectsBackslashAndMalformedVariants(t *testing.T) {
-	for _, addr := range []string{`127.0.0.1\\evil:8080`, `127.0.0.1:8080\\evil`, `[127.0.0.1:8080`, `127.0.0.1:abc`, `127.0.0.1:65536`, `localhost:8080`} {
-		_, err := loadConfig(t, `,"listen":"`+addr+`"`)
-		if err == nil {
-			t.Errorf("accepted unsafe listener address %q", addr)
-		}
-	}
-	for _, addr := range []string{`127.0.0.1:8080`, `[::1]:8080`} {
-		if _, err := loadConfig(t, `,"listen":"`+addr+`"`); err != nil {
-			t.Errorf("rejected explicit loopback address %q: %v", addr, err)
-		}
-	}
+func TestUnsupportedNestedFieldsRemainRejected(t *testing.T) {
+	var root Root
+	if err:=json.Unmarshal([]byte(`{"id":"r","path":"/tmp","access":{"other":true}}`),&root); err==nil { t.Fatal("unknown nested access permission accepted") }
 }

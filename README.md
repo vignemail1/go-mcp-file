@@ -8,13 +8,19 @@ Go 1.25+ est requis.
 
 ```sh
 cp config.example.json config.json
-# Modifier base_dir (chemin absolu, existant, différent de la racine).
+# Configurer roots: chaque path est absolu, existant et différent de la racine.
 go run . -config config.json
 ```
 
 Endpoint MCP : `http://127.0.0.1:8080/mcp`. Santé : `/healthz`.
 
 Pour écouter hors loopback, définir `auth_token_env` et le secret dans cette variable d’environnement. Le client envoie alors `Authorization: Bearer <secret>`. Utiliser TLS via un reverse proxy et renseigner `allowed_origins` pour les clients navigateur. `*` est déconseillé.
+
+## Racines multiples (et compatibilité)
+
+L’ancienne option `base_dir` reste prise en charge comme racine unique nommée `default`; les clients existants n’ont pas à changer. Pour la configuration multi-racines, remplacer `base_dir` par `roots`, une liste de `{id,path,access?,include_files?,exclude_files?,allow_sensitive_files?}`, puis choisir `default_root` (omis : premier ID déclaré). `access` est un ensemble de permissions par racine, combiné en restriction avec `permissions` globales; ses champs omis valent `false`. Chaque racine reçoit son propre magasin, sa politique, son quota, son verrou d’I/O et son `.mcp-trash`. IDs stables, uniques (sans distinction de casse), alphanumériques avec `-` et `_`; IDs ambigus/réservés et racines/filesystem invalides sont refusés. Ne pas configurer `base_dir` en même temps que `roots`.
+
+Tous les outils de fichier acceptent `root` (ID); son omission sélectionne `default_root`. `move_file` et `copy_file` sont confinés à ce même ID; `destination_root` différent est explicitement refusé. Les ressources `mcp-file:///chemin` utilisent également la racine par défaut; pour choisir une racine, employer `mcp-file:///@ID/chemin` (ex. `mcp-file:///@archive/reports/2026.txt`). Le segment `@ID` est une syntaxe réservée au sélecteur; les chemins et politiques restent relatifs à la racine choisie.
 
 ## Outils
 
@@ -82,7 +88,7 @@ File-tool requests are emitted as one JSON object per line to stderr by default.
 
 ### Ressources MCP en lecture seule
 
-Le serveur publie un modèle `mcp-file:///{+path}` et accepte uniquement des URI `mcp-file:///...` locales. Le chemin est relatif à `base_dir`, les segments sont séparés par `/` et percent-encodés individuellement (par exemple `notes/été.txt` devient `mcp-file:///notes/%C3%A9t%C3%A9.txt`). Hôtes, chemins absolus, `..`, requêtes et fragments sont refusés. La lecture suit `permissions.read`, les limites `max_file_bytes` et `max_concurrent_disk_ops`, vérifie les liens symboliques et ne retourne que des fichiers réguliers. L’UTF-8 est fourni en texte, les octets non UTF-8 comme blob MCP; le MIME est détecté par extension, sinon `application/octet-stream`. Les appels sont audités sans contenu.
+Le serveur publie un modèle `mcp-file:///{+path}` et accepte uniquement des URI `mcp-file:///...` locales. Le chemin est relatif à `default_root` ou à l’ID sélectionné; les segments sont séparés par `/` et percent-encodés individuellement (par exemple `notes/été.txt` devient `mcp-file:///notes/%C3%A9t%C3%A9.txt`). Hôtes, chemins absolus, `..`, requêtes et fragments sont refusés. La lecture suit `permissions.read`, les limites `max_file_bytes` et `max_concurrent_disk_ops`, vérifie les liens symboliques et ne retourne que des fichiers réguliers. L’UTF-8 est fourni en texte, les octets non UTF-8 comme blob MCP; le MIME est détecté par extension, sinon `application/octet-stream`. Les appels sont audités sans contenu.
 
 
 ### Politique globale des fichiers
