@@ -28,5 +28,8 @@
   "max_list_work": 10000,
   "min_free_bytes": 0,
   "max_stored_bytes": 0,
-  "audit_file": ""
+  "audit_file": "",
+  "include_files": [],
+  "exclude_files": [],
+  "allow_sensitive_files": false
 }

@@ -83,3 +83,10 @@ File-tool requests are emitted as one JSON object per line to stderr by default.
 ### Ressources MCP en lecture seule
 
 Le serveur publie un modèle `mcp-file:///{+path}` et accepte uniquement des URI `mcp-file:///...` locales. Le chemin est relatif à `base_dir`, les segments sont séparés par `/` et percent-encodés individuellement (par exemple `notes/été.txt` devient `mcp-file:///notes/%C3%A9t%C3%A9.txt`). Hôtes, chemins absolus, `..`, requêtes et fragments sont refusés. La lecture suit `permissions.read`, les limites `max_file_bytes` et `max_concurrent_disk_ops`, vérifie les liens symboliques et ne retourne que des fichiers réguliers. L’UTF-8 est fourni en texte, les octets non UTF-8 comme blob MCP; le MIME est détecté par extension, sinon `application/octet-stream`. Les appels sont audités sans contenu.
+
+
+### Politique globale des fichiers
+
+Par défaut, toutes les opérations fichiers et ressources refusent `.git` (à toute profondeur), `.env` et ses variantes, clés privées/certificats (`*.pem`, `*.key`, `id_*` usuels), fichiers de credentials et noms contenant `secret` ou `token`. `include_files` est une liste facultative de globs relatifs slash; lorsqu’elle est présente, seuls les chemins correspondants sont exposés. `exclude_files` ajoute des refus et reste prioritaire sur l’inclusion. Les motifs utilisent `*`, `?`, classes de caractères et `**` comme segment complet pour zéro ou plusieurs segments; motifs absolus, `..`, antislash et motifs invalides sont rejetés.
+
+`allow_sensitive_files: true` désactive uniquement les exclusions intégrées pour les opérateurs qui doivent explicitement autoriser ces noms; les règles `exclude_files`, l’inclusion, le confinement, les permissions et les contrôles de liens/traversées restent actifs. Cette option est volontairement explicite et ne contourne aucun autre contrôle de sécurité.
