@@ -706,7 +706,7 @@ type statusWriter struct {
 }
 
 func (w *statusWriter) WriteHeader(n int) { w.status = n; w.ResponseWriter.WriteHeader(n) }
-func (w *statusWriter) Write(b []byte) {
+func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
