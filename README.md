@@ -22,6 +22,10 @@ L’ancienne option `base_dir` reste prise en charge comme racine unique nommée
 
 Tous les outils de fichier acceptent `root` (ID); son omission sélectionne `default_root`. `move_file` et `copy_file` sont confinés à ce même ID; `destination_root` différent est explicitement refusé. Les ressources `mcp-file:///chemin` utilisent également la racine par défaut; pour choisir une racine, employer `mcp-file:///@ID/chemin` (ex. `mcp-file:///@archive/reports/2026.txt`). Le segment `@ID` est une syntaxe réservée au sélecteur; les chemins et politiques restent relatifs à la racine choisie.
 
+### Terminaison TLS avec Caddy
+
+`Caddyfile.example` fournit un exemple de reverse proxy public avec HTTPS automatique et transfert MCP sans buffer. Garder le serveur MCP lié à `127.0.0.1:8080`; remplacer le nom de domaine par un domaine DNS pointant vers la machine. En exposition distante, activer également `auth_token_env` et configurer `allowed_origins` pour les clients navigateur. Ne définir `trusted_proxy_cidrs` que pour les adresses des proxys de confiance. Le limiteur Caddy est facultatif et nécessite une compilation personnalisée avec `github.com/mholt/caddy-ratelimit`; il complète, sans remplacer, la limitation intégrée `requests_per_minute`.
+
 ## Outils
 
 - `read_file`: `path`, `offset`, `length`, `metadata_only`, `encoding` (`utf8` par défaut ou `base64`). La réponse inclut size, modtime UTC, SHA-256 complet et truncated; une lecture UTF-8 refuse le contenu non UTF-8. `length=0` utilise la borne max_file_bytes.
