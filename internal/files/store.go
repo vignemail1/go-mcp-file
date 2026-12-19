@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 var ErrOutside = errors.New("path is outside base_dir or traverses a symbolic link")
@@ -34,10 +36,38 @@ type Store struct {
 	slotOnce       *sync.Once
 }
 type Entry struct {
-	Path      string `json:"path"`
-	Directory bool   `json:"directory"`
-	Size      int64  `json:"size"`
+	Path      string    `json:"path"`
+	Directory bool      `json:"directory"`
+	Size      int64     `json:"size"`
+	ModTime   time.Time `json:"modtime,omitempty"`
 }
+type FileMetadata struct {
+	Path      string    `json:"path"`
+	Size      int64     `json:"size"`
+	ModTime   time.Time `json:"modtime"`
+	SHA256    string    `json:"sha256"`
+	Offset    int64     `json:"offset"`
+	Bytes     int       `json:"bytes"`
+	Truncated bool      `json:"truncated"`
+	Content   string    `json:"content,omitempty"`
+}
+type ListPage struct {
+	Entries    []Entry `json:"entries"`
+	NextCursor string  `json:"next_cursor,omitempty"`
+}
+type listCursor struct {
+	Offset    int    `json:"o"`
+	Path      string `json:"p"`
+	Recursive bool   `json:"r"`
+}
+
+var cursorKey = func() []byte {
+	b := make([]byte, 32)
+	if _, e := rand.Read(b); e != nil {
+		panic(e)
+	}
+	return b
+}()
 
 func (s Store) Resolve(name string, allowMissingLeaf bool) (string, error) {
 	name = strings.ReplaceAll(name, "\\", "/")
@@ -196,9 +226,9 @@ func (s Store) ListContext(ctx context.Context, name string, recursive bool) ([]
 			if err != nil {
 				return err
 			}
-			entries = append(entries, Entry{Path: filepath.ToSlash(rel), Directory: d.IsDir(), Size: info.Size()})
+			entries = append(entries, Entry{Path: filepath.ToSlash(rel), Directory: d.IsDir(), Size: info.Size(), ModTime: info.ModTime()})
 		}
-		if p == root && !recursive {
+		if !recursive && p != root && d.IsDir() {
 			return filepath.SkipDir
 		}
 		return nil
@@ -210,6 +240,142 @@ func (s Store) ListContext(ctx context.Context, name string, recursive bool) ([]
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	return entries, err
 }
+
+// ReadRangeContext returns a bounded byte range and full-file metadata. Binary bytes are represented in base64.
+func (s Store) ReadRangeContext(ctx context.Context, name string, offset, length int64, metadataOnly bool, encoding string) (FileMetadata, error) {
+	if err := s.acquire(ctx); err != nil {
+		return FileMetadata{}, err
+	}
+	defer s.release()
+	if offset < 0 || length < 0 {
+		return FileMetadata{}, errors.New("offset and length must be non-negative")
+	}
+	p, err := s.Resolve(name, false)
+	if err != nil {
+		return FileMetadata{}, err
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return FileMetadata{}, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return FileMetadata{}, err
+	}
+	if !st.Mode().IsRegular() {
+		return FileMetadata{}, errors.New("path is not a regular file")
+	}
+	if s.MaxBytes > 0 && st.Size() > s.MaxBytes {
+		return FileMetadata{}, fmt.Errorf("file exceeds %d bytes", s.MaxBytes)
+	}
+	h := sha256.New()
+	if _, err = io.Copy(h, io.LimitReader(f, s.MaxBytes+1)); err != nil {
+		return FileMetadata{}, err
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		return FileMetadata{}, err
+	}
+	m := FileMetadata{Path: name, Size: st.Size(), ModTime: st.ModTime().UTC(), SHA256: hex.EncodeToString(h.Sum(nil)), Offset: offset}
+	if metadataOnly || offset >= st.Size() {
+		m.Truncated = offset < st.Size()
+		return m, nil
+	}
+	if length == 0 {
+		length = s.MaxBytes
+	}
+	if s.MaxBytes > 0 && length > s.MaxBytes {
+		length = s.MaxBytes
+	}
+	if length > st.Size()-offset {
+		length = st.Size() - offset
+	}
+	if _, err = f.Seek(offset, io.SeekStart); err != nil {
+		return FileMetadata{}, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, length))
+	if err != nil {
+		return FileMetadata{}, err
+	}
+	if encoding == "base64" {
+		m.Content = base64.StdEncoding.EncodeToString(b)
+	} else if encoding == "" || encoding == "utf8" {
+		if !utf8.Valid(b) {
+			return FileMetadata{}, errors.New("binary content requires encoding=base64")
+		}
+		m.Content = string(b)
+	} else {
+		return FileMetadata{}, errors.New("encoding must be utf8 or base64")
+	}
+	m.Bytes = len(b)
+	m.Truncated = offset+int64(len(b)) < st.Size()
+	return m, nil
+}
+
+func (s Store) ListPageContext(ctx context.Context, name string, recursive bool, limit int, cursor string) (ListPage, error) {
+	if limit < 1 || limit > s.MaxEntries {
+		return ListPage{}, fmt.Errorf("limit must be between 1 and %d", s.MaxEntries)
+	}
+	offset := 0
+	if cursor != "" {
+		c, e := decodeCursor(cursor)
+		if e != nil {
+			return ListPage{}, e
+		}
+		normalized := strings.Trim(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(name, "\\", "/"))), ".")
+		if normalized == "" {
+			normalized = "."
+		}
+		if c.Path != normalized || c.Recursive != recursive {
+			return ListPage{}, errors.New("cursor does not match listing path or options")
+		}
+		offset = c.Offset
+	}
+	entries, err := s.ListContext(ctx, name, recursive)
+	if err != nil {
+		return ListPage{}, err
+	}
+	if offset > len(entries) {
+		return ListPage{}, errors.New("invalid cursor offset")
+	}
+	end := offset + limit
+	if end > len(entries) {
+		end = len(entries)
+	}
+	page := ListPage{Entries: entries[offset:end]}
+	if end < len(entries) {
+		norm := strings.Trim(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(name, "\\", "/"))), ".")
+		if norm == "" {
+			norm = "."
+		}
+		page.NextCursor = encodeCursor(listCursor{Offset: end, Path: norm, Recursive: recursive})
+	}
+	return page, nil
+}
+func encodeCursor(c listCursor) string {
+	b, _ := json.Marshal(c)
+	mac := hmac.New(sha256.New, cursorKey)
+	mac.Write(b)
+	return base64.RawURLEncoding.EncodeToString(append(b, mac.Sum(nil)...))
+}
+func decodeCursor(v string) (listCursor, error) {
+	var c listCursor
+	b, e := base64.RawURLEncoding.DecodeString(v)
+	if e != nil || len(b) <= sha256.Size {
+		return c, errors.New("invalid cursor")
+	}
+	raw, sig := b[:len(b)-sha256.Size], b[len(b)-sha256.Size:]
+	mac := hmac.New(sha256.New, cursorKey)
+	mac.Write(raw)
+	if !hmac.Equal(sig, mac.Sum(nil)) {
+		return c, errors.New("invalid cursor")
+	}
+	if json.Unmarshal(raw, &c) != nil || c.Offset < 0 {
+		return c, errors.New("invalid cursor")
+	}
+	return c, nil
+}
+
 func (s Store) Write(name, content, encoding string, overwrite, createParents bool) error {
 	return s.WriteConditionalContext(context.Background(), name, content, encoding, overwrite, createParents, "")
 }

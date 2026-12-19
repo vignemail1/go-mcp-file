@@ -41,12 +41,17 @@ type PathInput struct {
 	Path string `json:"path" jsonschema:"relative slash-separated path"`
 }
 type ReadInput struct {
-	Path     string `json:"path"`
-	Encoding string `json:"encoding,omitempty" jsonschema:"utf8 or base64 (default utf8)"`
+	Path         string `json:"path"`
+	Encoding     string `json:"encoding,omitempty" jsonschema:"utf8 or base64 (default utf8)"`
+	Offset       int64  `json:"offset,omitempty"`
+	Length       int64  `json:"length,omitempty"`
+	MetadataOnly bool   `json:"metadata_only,omitempty"`
 }
 type ListInput struct {
 	Path      string `json:"path,omitempty"`
 	Recursive bool   `json:"recursive,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Cursor    string `json:"cursor,omitempty"`
 }
 type WriteInput struct {
 	Path           string `json:"path"`
@@ -86,7 +91,7 @@ func main() {
 	defer auditLog.Close()
 	store := files.Store{Root: c.BaseDir, MaxBytes: c.MaxFileBytes, MaxEntries: c.MaxListEntries, MaxDepth: c.MaxListDepth, MaxWork: c.MaxListWork, MaxStoredBytes: c.MaxStoredBytes, MinFreeBytes: c.MinFreeBytes, DiskSlots: make(chan struct{}, c.MaxConcurrentDiskOps)}
 	s := mcp.NewServer(&mcp.Implementation{Name: "go-mcp-file", Version: "0.1.0"}, nil)
-	mcp.AddTool(s, &mcp.Tool{Name: "read_file", Description: "Read a regular file inside base_dir as UTF-8 or base64"}, func(ctx context.Context, r *mcp.CallToolRequest, in ReadInput) (result *mcp.CallToolResult, output any, callErr error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "read_file", Description: "Read a bounded range from a regular file inside base_dir with SHA-256 and metadata; binary content requires base64"}, func(ctx context.Context, r *mcp.CallToolRequest, in ReadInput) (result *mcp.CallToolResult, output any, callErr error) {
 		event := auditEvent(auditLog, r, "read", in.Path)
 		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
 		defer func() {
@@ -100,18 +105,25 @@ func main() {
 		if err := requirePermission(c.Permissions.Read, "read"); err != nil {
 			return nil, nil, err
 		}
-		content, err := store.ReadContext(ctx, in.Path, in.Encoding)
+		if in.Offset == 0 && in.Length == 0 && !in.MetadataOnly {
+			in.Length = store.MaxBytes
+		}
+		metadata, err := store.ReadRangeContext(ctx, in.Path, in.Offset, in.Length, in.MetadataOnly, in.Encoding)
 		if err != nil {
 			return nil, nil, err
 		}
-		return text(content), nil, nil
+		data, err := json.Marshal(metadata)
+		if err != nil {
+			return nil, nil, err
+		}
+		return text(string(data)), nil, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "list_file", Description: "List files and directories inside base_dir"}, func(ctx context.Context, r *mcp.CallToolRequest, in ListInput) (result *mcp.CallToolResult, output any, callErr error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_file", Description: "List files and directories inside base_dir with bounded opaque-cursor pagination"}, func(ctx context.Context, r *mcp.CallToolRequest, in ListInput) (result *mcp.CallToolResult, output any, callErr error) {
 		event := auditEvent(auditLog, r, "list", in.Path)
 		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
 		defer func() {
 			event.Bytes = int64(lenResult(result))
-			event.ErrorCode = errorCode(callErr)
+			 event.ErrorCode = errorCode(callErr)
 			if callErr == nil {
 				event.Outcome = "success"
 			}
@@ -120,11 +132,14 @@ func main() {
 		if err := requirePermission(c.Permissions.List, "list"); err != nil {
 			return nil, nil, err
 		}
-		entries, err := store.ListContext(ctx, in.Path, in.Recursive)
+		if in.Limit == 0 {
+			in.Limit = c.MaxListEntries
+		}
+		page, err := store.ListPageContext(ctx, in.Path, in.Recursive, in.Limit, in.Cursor)
 		if err != nil {
 			return nil, nil, err
 		}
-		data, _ := json.Marshal(entries)
+		data, _ := json.Marshal(page)
 		return text(string(data)), nil, nil
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "write_file", Description: "Atomically write a regular file inside base_dir; existing files require overwrite=true and may use expected_sha256 for compare-and-write"}, func(ctx context.Context, r *mcp.CallToolRequest, in WriteInput) (result *mcp.CallToolResult, output any, callErr error) {
@@ -335,20 +350,3 @@ func errorCode(err error) string {
 func auditEvent(l *audit.Logger, r *mcp.CallToolRequest, op, path string) audit.Event {
 	e := audit.Event{Operation: op, Path: path, Outcome: "denied"}
 	if r != nil {
-		e.RequestID = r.GetID().Raw()
-		if x := r.GetExtra(); x != nil && x.Header != nil {
-			e.Caller = l.Fingerprint(strings.TrimPrefix(x.Header.Get("Authorization"), "Bearer "))
-		}
-	}
-	return e
-}
-
-type auditAddressKey struct{}
-
-func auditRemote(l *audit.Logger, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		addr := audit.Address(r.RemoteAddr)
-		ctx := context.WithValue(r.Context(), auditAddressKey{}, addr)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}

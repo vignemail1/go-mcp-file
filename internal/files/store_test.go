@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io/fs"
@@ -217,5 +218,50 @@ func TestRestoreNoClobberAndInvalidID(t *testing.T) {
 	}
 	if _, err := s.RestoreContext(context.Background(), "../bad"); err == nil {
 		t.Fatal("accepted invalid ID")
+	}
+}
+
+func TestReadRangeMetadataAndBinary(t *testing.T) {
+	root := t.TempDir()
+	_ = os.WriteFile(filepath.Join(root, "f"), []byte("abcdef"), 0600)
+	s := Store{Root: root, MaxBytes: 1024}
+	m, e := s.ReadRangeContext(context.Background(), "f", 2, 2, false, "")
+	if e != nil || m.Content != "cd" || m.Bytes != 2 || !m.Truncated || m.Size != 6 || len(m.SHA256) != 64 {
+		t.Fatalf("%+v %v", m, e)
+	}
+	m, e = s.ReadRangeContext(context.Background(), "f", 0, 0, true, "")
+	if e != nil || m.Content != "" || m.Size != 6 {
+		t.Fatalf("metadata %+v %v", m, e)
+	}
+	_ = os.WriteFile(filepath.Join(root, "bin"), []byte{0, 255}, 0600)
+	if _, e = s.ReadRangeContext(context.Background(), "bin", 0, 2, false, ""); e == nil {
+		t.Fatal("binary accepted as utf8")
+	}
+	m, e = s.ReadRangeContext(context.Background(), "bin", 0, 2, false, "base64")
+	if e != nil || m.Content != "AP8=" {
+		t.Fatalf("binary %+v %v", m, e)
+	}
+}
+func TestListCursorBoundAndBinding(t *testing.T) {
+	root := t.TempDir()
+	for _, n := range []string{"a", "b", "c"} {
+		_ = os.WriteFile(filepath.Join(root, n), []byte(n), 0600)
+	}
+	s := Store{Root: root, MaxEntries: 10}
+	p, e := s.ListPageContext(context.Background(), "", false, 1, "")
+	if e != nil || len(p.Entries) != 1 || p.NextCursor == "" {
+		t.Fatalf("%+v %v", p, e)
+	}
+	p2, e := s.ListPageContext(context.Background(), "", false, 1, p.NextCursor)
+	if e != nil || p2.Entries[0].Path == p.Entries[0].Path {
+		t.Fatalf("%+v %v", p2, e)
+	}
+	if _, e = s.ListPageContext(context.Background(), "other", false, 1, p.NextCursor); e == nil {
+		t.Fatal("cursor path binding not enforced")
+	}
+	b, _ := base64.RawURLEncoding.DecodeString(p.NextCursor)
+	b[0] ^= 1
+	if _, e = s.ListPageContext(context.Background(), "", false, 1, base64.RawURLEncoding.EncodeToString(b)); e == nil {
+		t.Fatal("tampered cursor accepted")
 	}
 }

@@ -18,8 +18,8 @@ Pour écouter hors loopback, définir `auth_token_env` et le secret dans cette v
 
 ## Outils
 
-- `read_file`: `path`, `encoding` (`utf8` par défaut ou `base64`).
-- `list_file`: `path` optionnel, `recursive` (faux par défaut), résultat JSON.
+- `read_file`: `path`, `offset`, `length`, `metadata_only`, `encoding` (`utf8` par défaut ou `base64`). La réponse inclut size, modtime UTC, SHA-256 complet et truncated; une lecture UTF-8 refuse le contenu non UTF-8. `length=0` utilise la borne max_file_bytes.
+- `list_file`: `path` optionnel, `recursive` (faux par défaut), `limit` et `cursor` optionnels; résultat JSON `{entries,next_cursor}`. Le curseur opaque est signé et lié au chemin/options du listing; max_list_entries borne aussi une page.
 - `write_file`: `path`, `content`, `encoding`, `overwrite` (faux par défaut), `create_parents` (faux par défaut). Écriture atomique en mode 0600.
 - `delete_file`: `path`; déplace les fichiers réguliers dans le répertoire privé `.mcp-trash` et renvoie un identifiant de restauration opaque. Aucun effacement permanent.
 - `restore_file`: `restore_id`; restaure le fichier seulement si le chemin d’origine est libre (sans écrasement). Métadonnées horodatées et contrôle SHA-256; `.mcp-trash` est exclu du listing et des opérations utilisateur.
