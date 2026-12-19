@@ -1,19 +1,37 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
-	"go-mcp-file/internal/config"
+	"github.com/vignemail1/go-mcp-file/internal/files"
 )
 
-func TestPrepareStoresCreatesDistinctRoots(t *testing.T) {
-	a,b:=t.TempDir(),t.TempDir()
-	cfg:=config.Config{Roots:[]config.Root{{ID:"one",Path:a},{ID:"two",Path:b}},MaxConcurrentDiskOps:2}
-	if err:=cfg.NormalizeAndValidate();err!=nil{t.Fatal(err)}
-	state,err:=prepareStores(cfg);if err!=nil{t.Fatal(err)}
-	if state.defaultRoot==nil||state.defaultRoot.cfg.ID!="one"{t.Fatalf("wrong default: %#v",state.defaultRoot)}
-	for _,root:=range state.roots{if err:=os.WriteFile(filepath.Join(root.store.Root(),"marker"),[]byte(root.cfg.ID),0600);err!=nil{t.Fatal(err)}}
-	if state.roots[0].store.Root()==state.roots[1].store.Root(){t.Fatal("stores unexpectedly share a root")}
+func TestSelectResourceRoot(t *testing.T) {
+	stores := map[string]files.Store{"docs": {}, "archive": {}}
+	for _, tc := range []struct{ input, wantURI, wantRoot string }{
+		{"mcp-file:///report.txt", "mcp-file:///report.txt", "archive"},
+		{"mcp-file:///@docs/report%20one.txt", "mcp-file:///report%20one.txt", "docs"},
+	} {
+		uri, root, err := selectResourceRoot(tc.input, "archive", stores)
+		if err != nil || uri != tc.wantURI || root != tc.wantRoot {
+			t.Errorf("selectResourceRoot(%q) = %q, %q, %v", tc.input, uri, root, err)
+		}
+	}
+	for _, input := range []string{"mcp-file:///@missing/a.txt", "mcp-file:///@docs", "mcp-file:///@docs/../secret"} {
+		if _, _, err := selectResourceRoot(input, "archive", stores); err == nil {
+			t.Errorf("accepted %q", input)
+		}
+	}
+}
+
+func TestCrossRootTransferDenied(t *testing.T) {
+	if err := validateDestinationRoot("docs", "archive"); err == nil {
+		t.Fatal("cross-root transfer accepted")
+	}
+	if err := validateDestinationRoot("docs", "docs"); err != nil {
+		t.Fatalf("same-root transfer rejected: %v", err)
+	}
+	if err := validateDestinationRoot("docs", ""); err != nil {
+		t.Fatalf("implicit same-root transfer rejected: %v", err)
+	}
 }
