@@ -79,3 +79,7 @@ File-tool requests are emitted as one JSON object per line to stderr by default.
 - `search_content`: `path` (racine facultative), chaîne littérale UTF-8 `query`, `limit`, `context_bytes` (0–512). Les fichiers binaires sont ignorés; aucun motif regex n'est accepté. Le nombre de fichiers lus, la profondeur et le travail sont bornés; chaque fichier est plafonné à 1 Mio (ou `max_file_bytes` si plus petit), et les fichiers dépassant cette limite sont ignorés avec `truncated=true`.
 
 `stat_file` et `search_content` exigent `permissions.read`; `search_files` exige `permissions.list`. Ces outils sont en lecture seule et produisent des événements d'audit.
+
+### Ressources MCP en lecture seule
+
+Le serveur publie un modèle `mcp-file:///{+path}` et accepte uniquement des URI `mcp-file:///...` locales. Le chemin est relatif à `base_dir`, les segments sont séparés par `/` et percent-encodés individuellement (par exemple `notes/été.txt` devient `mcp-file:///notes/%C3%A9t%C3%A9.txt`). Hôtes, chemins absolus, `..`, requêtes et fragments sont refusés. La lecture suit `permissions.read`, les limites `max_file_bytes` et `max_concurrent_disk_ops`, vérifie les liens symboliques et ne retourne que des fichiers réguliers. L’UTF-8 est fourni en texte, les octets non UTF-8 comme blob MCP; le MIME est détecté par extension, sinon `application/octet-stream`. Les appels sont audités sans contenu.

@@ -19,3 +19,9 @@ func TestRequirePermission(t *testing.T) {
 		t.Fatal("unstable permission error")
 	}
 }
+
+func TestResourcePermissionUsesReadPolicy(t *testing.T) {
+	if err := requirePermission(false, "read"); err == nil {
+		t.Fatal("resource read permission was not denied")
+	}
+}

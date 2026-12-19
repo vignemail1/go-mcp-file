@@ -53,6 +53,21 @@ type ListInput struct {
 	Limit     int    `json:"limit,omitempty"`
 	Cursor    string `json:"cursor,omitempty"`
 }
+type StatInput struct {
+	Path string `json:"path"`
+	Hash bool   `json:"hash,omitempty"`
+}
+type SearchFilesInput struct {
+	Path    string `json:"path,omitempty"`
+	Pattern string `json:"pattern"`
+	Limit   int    `json:"limit,omitempty"`
+}
+type SearchContentInput struct {
+	Path         string `json:"path,omitempty"`
+	Query        string `json:"query"`
+	Limit        int    `json:"limit,omitempty"`
+	ContextBytes int    `json:"context_bytes,omitempty"`
+}
 type DirectoryInput struct {
 	Path          string `json:"path"`
 	CreateParents bool   `json:"create_parents,omitempty"`
@@ -341,6 +356,31 @@ func main() {
 		}
 		return text("copied: " + in.Source + " -> " + in.Destination), nil, nil
 	})
+	s.AddResourceTemplate(&mcp.ResourceTemplate{Name: "file", Title: "Read-only file", Description: "Use mcp-file:///relative/path; slash-separated relative paths, percent-encoded per segment. No host, absolute paths, query, or fragment.", URITemplate: "mcp-file:///{+path}"}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		u := ""
+		if req != nil && req.Params != nil {
+			u = req.Params.URI
+		}
+		event := auditEvent(auditLog, nil, "resource_read", u)
+		defer func() { auditLog.Record(event) }()
+		if err := requirePermission(c.Permissions.Read, "read"); err != nil {
+			event.ErrorCode = errorCode(err)
+			return nil, err
+		}
+		data, contentType, binary, err := store.ReadResourceContext(ctx, u)
+		if err != nil {
+			event.ErrorCode = errorCode(err)
+			return nil, err
+		}
+		event.Outcome = "success"
+		content := &mcp.ResourceContents{URI: u, MIMEType: contentType}
+		if binary {
+			content.Blob = data
+		} else {
+			content.Text = string(data)
+		}
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{content}}, nil
+	})
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{MaxRequestBodyBytes: c.MaxRequestBodyBytes, SessionTimeout: time.Duration(c.SessionTimeoutSeconds) * time.Second, PropagateRequestCancellation: true})
 	guarded := sessionLimit(mcpHandler, s, c.MaxSessions)
 	h := auditRemote(auditLog, limits.New(c.RequestsPerMinute, c.RateLimitBurst, c.TrustedProxyCIDRs).Middleware(protect(guarded, c)))
@@ -380,7 +420,7 @@ func protect(next http.Handler, c config.Config) http.Handler {
 			origin := r.Header.Get("Origin")
 			if origin != "" && !originAllowed(origin, c.AllowedOrigins) {
 				http.Error(w, "origin denied", http.StatusForbidden)
-					return
+				return
 			}
 		}
 		mux.ServeHTTP(w, r)
