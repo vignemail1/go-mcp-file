@@ -19,7 +19,13 @@ type Permissions struct {
 	Delete bool `json:"delete"`
 }
 
+type Metrics struct {
+	Enabled bool   `json:"enabled"`
+	Listen  string `json:"listen,omitempty"`
+}
+
 type Config struct {
+	Metrics                  Metrics      `json:"metrics,omitempty"`
 	BaseDir                  string       `json:"base_dir"`
 	Listen                   string       `json:"listen"`
 	AuthTokenEnv             string       `json:"auth_token_env"`
@@ -94,6 +100,18 @@ func Load(name string) (Config, error) {
 	}
 	if c.BaseDir == filepath.VolumeName(c.BaseDir)+string(os.PathSeparator) || c.BaseDir == string(os.PathSeparator) {
 		return Config{}, errors.New("base_dir cannot be a filesystem root")
+	}
+	if c.Metrics.Enabled {
+		if c.Metrics.Listen == "" {
+			c.Metrics.Listen = "127.0.0.1:9090"
+		}
+		mh, _, e := net.SplitHostPort(c.Metrics.Listen)
+		if e != nil {
+			return Config{}, fmt.Errorf("invalid metrics listen address: %w", e)
+		}
+		if !isLoopback(mh) || strings.EqualFold(mh, "localhost") {
+			return Config{}, errors.New("metrics listener must use an explicit loopback IP; external exposure is unsafe")
+		}
 	}
 	if c.Listen == "" {
 		c.Listen = "127.0.0.1:8080"
