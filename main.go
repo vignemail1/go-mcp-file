@@ -113,7 +113,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer auditLog.Close()
-	store := files.Store{Root: c.BaseDir, MaxBytes: c.MaxFileBytes, MaxEntries: c.MaxListEntries, MaxDepth: c.MaxListDepth, MaxWork: c.MaxListWork, MaxStoredBytes: c.MaxStoredBytes, MinFreeBytes: c.MinFreeBytes, DiskSlots: make(chan struct{}, c.MaxConcurrentDiskOps)}
+	store := files.Store{Root: c.BaseDir, MaxBytes: c.MaxFileBytes, MaxEntries: c.MaxListEntries, MaxDepth: c.MaxListDepth, MaxWork: c.MaxListWork, MaxStoredBytes: c.MaxStoredBytes, MinFreeBytes: c.MinFreeBytes, Policy: files.Policy{Include: c.IncludeFiles, Exclude: c.ExcludeFiles, AllowSensitiveFiles: c.AllowSensitiveFiles}, DiskSlots: make(chan struct{}, c.MaxConcurrentDiskOps)}
 	s := mcp.NewServer(&mcp.Implementation{Name: "go-mcp-file", Version: "0.1.0"}, nil)
 	mcp.AddTool(s, &mcp.Tool{Name: "read_file", Description: "Read a bounded range from a regular file inside base_dir with SHA-256 and metadata; binary content requires base64"}, func(ctx context.Context, r *mcp.CallToolRequest, in ReadInput) (result *mcp.CallToolResult, output any, callErr error) {
 		event := auditEvent(auditLog, r, "read", in.Path)
