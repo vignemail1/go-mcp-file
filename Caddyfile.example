@@ -1,0 +1,42 @@
+# Exemple Caddyfile français : adapter le domaine DNS et utiliser le port local MCP.
+# Le serveur go-mcp-file doit rester lié à 127.0.0.1:8080.
+mcp.example.fr {
+	encode zstd gzip
+
+	@mcp path /mcp /mcp/*
+	reverse_proxy @mcp 127.0.0.1:8080 {
+		# SSE/Streamable HTTP: transmettre sans buffer et laisser les flux vivre.
+		flush_interval -1
+		stream_timeout 24h
+		stream_close_delay 5m
+		header_up Host {host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 0s
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+}
+
+# Facultatif, uniquement avec Caddy construit avec
+# github.com/mholt/caddy-ratelimit, par exemple via xcaddy:
+# xcaddy build --with github.com/mholt/caddy-ratelimit
+# Vérifier la syntaxe de la version épinglée avant activation.
+# Dans le bloc de site, avant reverse_proxy:
+# order rate_limit before reverse_proxy
+# rate_limit {
+#   zone mcp {
+#     key {remote_host}
+#     events 120
+#     window 1m
+#   }
+# }
