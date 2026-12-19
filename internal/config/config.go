@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/vignemail1/go-mcp-file/internal/files"
@@ -105,18 +107,18 @@ func Load(name string) (Config, error) {
 		if c.Metrics.Listen == "" {
 			c.Metrics.Listen = "127.0.0.1:9090"
 		}
-		mh, _, e := net.SplitHostPort(c.Metrics.Listen)
+		mh, _, e := validateListenAddress(c.Metrics.Listen)
 		if e != nil {
 			return Config{}, fmt.Errorf("invalid metrics listen address: %w", e)
 		}
-		if !isLoopback(mh) || strings.EqualFold(mh, "localhost") {
+		if !isLoopback(mh) {
 			return Config{}, errors.New("metrics listener must use an explicit loopback IP; external exposure is unsafe")
 		}
 	}
 	if c.Listen == "" {
 		c.Listen = "127.0.0.1:8080"
 	}
-	host, _, err := net.SplitHostPort(c.Listen)
+	host, _, err := validateListenAddress(c.Listen)
 	if err != nil {
 		return Config{}, fmt.Errorf("invalid listen address: %w", err)
 	}
@@ -169,10 +171,28 @@ func Load(name string) (Config, error) {
 	return c, nil
 }
 
-func isLoopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
+// validateListenAddress accepts only a syntactically valid host:port pair. A
+// host may be a DNS name for an authenticated non-loopback listener, but
+// loopback authorization is granted only to an explicit IP literal.
+func validateListenAddress(address string) (string, string, error) {
+	if strings.ContainsAny(address, "\\/\x00\r\n\t ") {
+		return "", "", errors.New("listener address contains forbidden characters")
 	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return ip != nil && ip.IsLoopback()
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", "", err
+	}
+	if host == "" || port == "" {
+		return "", "", errors.New("listener host and port are required")
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 0 || p > 65535 {
+		return "", "", errors.New("listener port must be numeric and between 0 and 65535")
+	}
+	return host, port, nil
+}
+
+func isLoopback(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
 }
