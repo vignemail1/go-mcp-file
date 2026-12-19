@@ -37,7 +37,7 @@ func Apply(c config.Config) (bool, error) {
 		return true, err
 	}
 	defer windows.FreeSid(sid)
-	defer deleteProfile.Call(uintptr(unsafe.Pointer(mustUTF16(name)))
+	defer deleteProfile.Call(uintptr(unsafe.Pointer(mustUTF16(name))))
 	var granted []string
 	defer func() {
 		for _, p := range granted {
