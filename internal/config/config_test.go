@@ -54,3 +54,16 @@ func TestResourceLimitsDefaultsAndValidation(t *testing.T) {
 		t.Fatal("accepted invalid proxy CIDR")
 	}
 }
+
+func TestFilePolicyConfigValidation(t *testing.T) {
+	c, err := loadConfig(t, `,"include_files":["docs/**/*.txt"],"exclude_files":["private/**"],"allow_sensitive_files":true`)
+	if err != nil || len(c.IncludeFiles) != 1 || len(c.ExcludeFiles) != 1 || !c.AllowSensitiveFiles {
+		t.Fatalf("config=%+v err=%v", c, err)
+	}
+	for _, bad := range []string{`"../secret"`, `"/absolute"`, `"foo\\bar"`, `"[bad"`, `"a/**b"`} {
+		_, err = loadConfig(t, `,"include_files":[`+bad+`]`)
+		if err == nil {
+			t.Errorf("accepted invalid policy glob %s", bad)
+		}
+	}
+}

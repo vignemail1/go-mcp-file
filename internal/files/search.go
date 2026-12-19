@@ -184,6 +184,12 @@ func (s Store) SearchFilesContext(ctx context.Context, root, pattern string, max
 			return walkErr
 		}
 		rel, _ := filepath.Rel(s.Root, p)
+		if rel != "." && s.Policy.ExplicitlyDenied(filepath.ToSlash(rel)) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		depthRel, _ := filepath.Rel(base, p)
 		depth := 0
 		if depthRel != "." {
@@ -202,6 +208,9 @@ func (s Store) SearchFilesContext(ctx context.Context, root, pattern string, max
 			return nil
 		}
 		if d.IsDir() {
+			return nil
+		}
+		if s.Policy.Denied(filepath.ToSlash(rel)) {
 			return nil
 		}
 		if ok, _ := filepath.Match(pattern, d.Name()); !ok {
@@ -263,6 +272,13 @@ func (s Store) SearchContentContext(ctx context.Context, root, query string, max
 			return we
 		}
 		rel, _ := filepath.Rel(base, p)
+		absRel, _ := filepath.Rel(s.Root, p)
+		if absRel != "." && s.Policy.ExplicitlyDenied(filepath.ToSlash(absRel)) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		dep := 0
 		if rel != "." {
 			dep = len(strings.Split(rel, string(os.PathSeparator)))
@@ -282,12 +298,14 @@ func (s Store) SearchContentContext(ctx context.Context, root, query string, max
 		if d.IsDir() {
 			return nil
 		}
+		if s.Policy.Denied(filepath.ToSlash(absRel)) {
+			return nil
+		}
 		if out.Scanned >= s.MaxEntries {
 			out.Truncated = true
 			return fs.SkipAll
 		}
 		out.Scanned++
-		absRel, _ := filepath.Rel(s.Root, p)
 		resolved, e := s.Resolve(filepath.ToSlash(absRel), false)
 		if e != nil {
 			return e

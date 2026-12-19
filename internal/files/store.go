@@ -33,6 +33,7 @@ type Store struct {
 	MaxStoredBytes int64
 	MinFreeBytes   int64
 	DiskSlots      chan struct{}
+	Policy         Policy
 	slotOnce       *sync.Once
 }
 type Entry struct {
@@ -79,6 +80,9 @@ func (s Store) Resolve(name string, allowMissingLeaf bool) (string, error) {
 		return "", ErrOutside
 	}
 	parts := strings.Split(clean, string(os.PathSeparator))
+	if s.Policy.Denied(filepath.ToSlash(clean)) {
+		return "", ErrOutside
+	}
 	if strings.EqualFold(parts[0], ".mcp-trash") {
 		return "", ErrOutside
 	}
@@ -167,6 +171,9 @@ func (s Store) ListContext(ctx context.Context, name string, recursive bool) ([]
 	root := s.Root
 	if name != "" && name != "." {
 		var err error
+		if s.Policy.ExplicitlyDenied(name) {
+			return nil, ErrOutside
+		}
 		root, err = s.Resolve(name, false)
 		if err != nil {
 			return nil, err
@@ -218,7 +225,13 @@ func (s Store) ListContext(ctx context.Context, name string, recursive bool) ([]
 		if err != nil {
 			return err
 		}
-		if rel != "." {
+		if rel != "." && s.Policy.ExplicitlyDenied(filepath.ToSlash(rel)) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if rel != "." && !s.Policy.Denied(filepath.ToSlash(rel)) {
 			if len(entries) >= s.MaxEntries {
 				return io.EOF
 			}

@@ -211,6 +211,10 @@ func (s Store) resolveForCreate(name string, createParents bool) (string, error)
 	if clean == "." || clean == ".." || filepath.IsAbs(clean) || len(clean) >= 2 && clean[:2] == ".."+string(os.PathSeparator) {
 		return "", ErrOutside
 	}
+	normalized := filepath.ToSlash(clean)
+	if s.Policy.Denied(normalized) {
+		return "", ErrOutside
+	}
 	parts := strings.Split(clean, string(os.PathSeparator))
 	if strings.EqualFold(parts[0], ".mcp-trash") {
 		return "", ErrOutside

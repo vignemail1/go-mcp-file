@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/vignemail1/go-mcp-file/internal/files"
 )
 
 type Permissions struct {
@@ -44,6 +46,9 @@ type Config struct {
 	MinFreeBytes             int64        `json:"min_free_bytes"`
 	MaxStoredBytes           int64        `json:"max_stored_bytes"`
 	AuditFile                string       `json:"audit_file,omitempty"`
+	IncludeFiles             []string     `json:"include_files,omitempty"`
+	ExcludeFiles             []string     `json:"exclude_files,omitempty"`
+	AllowSensitiveFiles      bool         `json:"allow_sensitive_files,omitempty"`
 }
 
 func Load(name string) (Config, error) {
@@ -68,6 +73,9 @@ func Load(name string) (Config, error) {
 		if c.Permissions.Write || c.Permissions.Delete {
 			return Config{}, errors.New("read_only cannot be combined with enabled write or delete permissions")
 		}
+	}
+	if err := files.ValidatePolicy(files.Policy{Include: c.IncludeFiles, Exclude: c.ExcludeFiles, AllowSensitiveFiles: c.AllowSensitiveFiles}); err != nil {
+		return Config{}, err
 	}
 	if c.BaseDir == "" {
 		return Config{}, errors.New("base_dir is required")

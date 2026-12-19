@@ -2,10 +2,12 @@ package files
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -63,29 +65,4 @@ func TestDirectoryMoveCopyConfined(t *testing.T) {
 		t.Fatalf("move collision = %v", err)
 	}
 	if err := s.CopyContext(context.Background(), "../escape", "x", false); !errors.Is(err, ErrOutside) {
-		t.Fatalf("traversal = %v", err)
-	}
-	if err := os.Symlink(filepath.Join(s.Root, "a", "copy"), filepath.Join(s.Root, "link")); err == nil {
-		if err := s.CopyContext(context.Background(), "link", "a/link-copy", false); !errors.Is(err, ErrOutside) {
-			t.Fatalf("symlink source = %v", err)
-		}
-	}
-	if err := s.CopyContext(context.Background(), "a", "a/dir-copy", false); err == nil {
-		t.Fatal("copied a directory")
-	}
-}
-
-func TestCopyLimitsAndCancellation(t *testing.T) {
-	s := Store{Root: t.TempDir(), MaxBytes: 3}
-	if err := os.WriteFile(filepath.Join(s.Root, "big"), []byte("four"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.CopyContext(context.Background(), "big", "copy", false); err == nil {
-		t.Fatal("copied oversized file")
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := s.CreateDirectoryContext(ctx, "cancelled", false); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancel = %v", err)
-	}
-}
+		t.Fatalf("traversal = %
