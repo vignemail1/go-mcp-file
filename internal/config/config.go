@@ -18,15 +18,31 @@ type Permissions struct {
 }
 
 type Config struct {
-	BaseDir        string       `json:"base_dir"`
-	Listen         string       `json:"listen"`
-	AuthTokenEnv   string       `json:"auth_token_env"`
-	MaxFileBytes   int64        `json:"max_file_bytes"`
-	MaxListEntries int          `json:"max_list_entries"`
-	AllowedOrigins []string     `json:"allowed_origins"`
-	Permissions    *Permissions `json:"permissions,omitempty"`
-	ReadOnly       bool         `json:"read_only,omitempty"`
-	Token          string       `json:"-"`
+	BaseDir                  string       `json:"base_dir"`
+	Listen                   string       `json:"listen"`
+	AuthTokenEnv             string       `json:"auth_token_env"`
+	MaxFileBytes             int64        `json:"max_file_bytes"`
+	MaxListEntries           int          `json:"max_list_entries"`
+	AllowedOrigins           []string     `json:"allowed_origins"`
+	Permissions              *Permissions `json:"permissions,omitempty"`
+	ReadOnly                 bool         `json:"read_only,omitempty"`
+	Token                    string       `json:"-"`
+	MaxRequestBodyBytes      int64        `json:"max_request_body_bytes"`
+	ReadTimeoutSeconds       int          `json:"read_timeout_seconds"`
+	ReadHeaderTimeoutSeconds int          `json:"read_header_timeout_seconds"`
+	WriteTimeoutSeconds      int          `json:"write_timeout_seconds"`
+	IdleTimeoutSeconds       int          `json:"idle_timeout_seconds"`
+	MaxConnections           int          `json:"max_connections"`
+	MaxSessions              int          `json:"max_sessions"`
+	SessionTimeoutSeconds    int          `json:"session_timeout_seconds"`
+	RequestsPerMinute        int          `json:"requests_per_minute"`
+	RateLimitBurst           int          `json:"rate_limit_burst"`
+	TrustedProxyCIDRs        []string     `json:"trusted_proxy_cidrs"`
+	MaxConcurrentDiskOps     int          `json:"max_concurrent_disk_ops"`
+	MaxListDepth             int          `json:"max_list_depth"`
+	MaxListWork              int          `json:"max_list_work"`
+	MinFreeBytes             int64        `json:"min_free_bytes"`
+	MaxStoredBytes           int64        `json:"max_stored_bytes"`
 }
 
 func Load(name string) (Config, error) {
@@ -98,6 +114,29 @@ func Load(name string) (Config, error) {
 	for _, origin := range c.AllowedOrigins {
 		if origin != "*" && !strings.HasPrefix(origin, "http://") && !strings.HasPrefix(origin, "https://") {
 			return Config{}, errors.New("allowed origins must be HTTP(S) origins")
+		}
+	}
+	defaults := map[*int]int{&c.ReadTimeoutSeconds: 30, &c.ReadHeaderTimeoutSeconds: 10, &c.WriteTimeoutSeconds: 60, &c.IdleTimeoutSeconds: 120, &c.MaxConnections: 128, &c.MaxSessions: 128, &c.SessionTimeoutSeconds: 900, &c.RequestsPerMinute: 120, &c.RateLimitBurst: 30, &c.MaxConcurrentDiskOps: 8, &c.MaxListDepth: 16, &c.MaxListWork: 10000}
+	for ptr, value := range defaults {
+		if *ptr == 0 {
+			*ptr = value
+		}
+		if *ptr < 1 {
+			return Config{}, errors.New("resource control settings must be positive")
+		}
+	}
+	if c.MaxRequestBodyBytes == 0 {
+		c.MaxRequestBodyBytes = 4 << 20
+	}
+	if c.MaxRequestBodyBytes < 1024 || c.MaxRequestBodyBytes > 64<<20 {
+		return Config{}, errors.New("max_request_body_bytes must be 1 KiB..64 MiB")
+	}
+	if c.MinFreeBytes < 0 || c.MaxStoredBytes < 0 {
+		return Config{}, errors.New("storage quotas cannot be negative")
+	}
+	for _, cidr := range c.TrustedProxyCIDRs {
+		if _, _, err := net.ParseCIDR(cidr); err != nil {
+			return Config{}, fmt.Errorf("invalid trusted proxy CIDR: %w", err)
 		}
 	}
 	return c, nil

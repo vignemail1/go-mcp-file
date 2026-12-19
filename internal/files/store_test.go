@@ -54,3 +54,25 @@ func TestSymlinkDenied(t *testing.T) {
 		t.Fatalf("expected link denial, got %v", err)
 	}
 }
+
+func TestListDepthAndWorkLimits(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "a", "b"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a", "b", "f"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := Store{Root: root, MaxEntries: 10, MaxDepth: 1, MaxWork: 20}
+	got, err := s.List("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Path != "a" {
+		t.Fatalf("depth result: %+v", got)
+	}
+	s.MaxWork = 1
+	if _, err = s.List("", true); err == nil {
+		t.Fatal("expected work bound")
+	}
+}

@@ -11,5 +11,21 @@
     "list": true,
     "write": true,
     "delete": true
-  }
+  },
+  "max_request_body_bytes": 4194304,
+  "read_timeout_seconds": 30,
+  "read_header_timeout_seconds": 10,
+  "write_timeout_seconds": 60,
+  "idle_timeout_seconds": 120,
+  "max_connections": 128,
+  "max_sessions": 128,
+  "session_timeout_seconds": 900,
+  "requests_per_minute": 120,
+  "rate_limit_burst": 30,
+  "trusted_proxy_cidrs": [],
+  "max_concurrent_disk_ops": 8,
+  "max_list_depth": 16,
+  "max_list_work": 10000,
+  "min_free_bytes": 0,
+  "max_stored_bytes": 0
 }

@@ -36,3 +36,21 @@ func TestPermissionsRejectContradictoryReadOnly(t *testing.T) {
 		t.Fatalf("expected read_only contradiction error, got %v", err)
 	}
 }
+
+func TestResourceLimitsDefaultsAndValidation(t *testing.T) {
+	c, err := loadConfig(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MaxRequestBodyBytes != 4<<20 || c.MaxSessions != 128 || c.MaxConcurrentDiskOps != 8 || c.MaxListDepth != 16 {
+		t.Fatalf("unexpected defaults: %+v", c)
+	}
+	_, err = loadConfig(t, `,"max_connections":-1`)
+	if err == nil {
+		t.Fatal("accepted negative connection cap")
+	}
+	_, err = loadConfig(t, `,"trusted_proxy_cidrs":["not-a-cidr"]`)
+	if err == nil {
+		t.Fatal("accepted invalid proxy CIDR")
+	}
+}

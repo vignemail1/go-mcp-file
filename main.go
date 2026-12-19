@@ -7,16 +7,19 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/vignemail1/go-mcp-file/internal/config"
 	"github.com/vignemail1/go-mcp-file/internal/files"
+	"github.com/vignemail1/go-mcp-file/internal/limits"
 	"github.com/vignemail1/go-mcp-file/internal/sandbox"
 )
 
@@ -74,13 +77,13 @@ func main() {
 	if parent {
 		return
 	}
-	store := files.Store{Root: c.BaseDir, MaxBytes: c.MaxFileBytes, MaxEntries: c.MaxListEntries}
+	store := files.Store{Root: c.BaseDir, MaxBytes: c.MaxFileBytes, MaxEntries: c.MaxListEntries, MaxDepth: c.MaxListDepth, MaxWork: c.MaxListWork, MaxStoredBytes: c.MaxStoredBytes, MinFreeBytes: c.MinFreeBytes, DiskSlots: make(chan struct{}, c.MaxConcurrentDiskOps)}
 	s := mcp.NewServer(&mcp.Implementation{Name: "go-mcp-file", Version: "0.1.0"}, nil)
 	mcp.AddTool(s, &mcp.Tool{Name: "read_file", Description: "Read a regular file inside base_dir as UTF-8 or base64"}, func(ctx context.Context, r *mcp.CallToolRequest, in ReadInput) (*mcp.CallToolResult, any, error) {
 		if err := requirePermission(c.Permissions.Read, "read"); err != nil {
 			return nil, nil, err
 		}
-		content, err := store.Read(in.Path, in.Encoding)
+		content, err := store.ReadContext(ctx, in.Path, in.Encoding)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -90,7 +93,7 @@ func main() {
 		if err := requirePermission(c.Permissions.List, "list"); err != nil {
 			return nil, nil, err
 		}
-		entries, err := store.List(in.Path, in.Recursive)
+		entries, err := store.ListContext(ctx, in.Path, in.Recursive)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -101,7 +104,7 @@ func main() {
 		if err := requirePermission(c.Permissions.Write, "write"); err != nil {
 			return nil, nil, err
 		}
-		if err := store.Write(in.Path, in.Content, in.Encoding, in.Overwrite, in.CreateParents); err != nil {
+		if err := store.WriteContext(ctx, in.Path, in.Content, in.Encoding, in.Overwrite, in.CreateParents); err != nil {
 			return nil, nil, err
 		}
 		return text(fmt.Sprintf("written: %s", in.Path)), nil, nil
@@ -110,13 +113,16 @@ func main() {
 		if err := requirePermission(c.Permissions.Delete, "delete"); err != nil {
 			return nil, nil, err
 		}
-		if err := store.Delete(in.Path); err != nil {
+		if err := store.DeleteContext(ctx, in.Path); err != nil {
 			return nil, nil, err
 		}
 		return text("deleted: " + in.Path), nil, nil
 	})
-	h := protect(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, nil), c)
-	httpServer := &http.Server{Addr: c.Listen, Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 1 << 20}
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{MaxRequestBodyBytes: c.MaxRequestBodyBytes, SessionTimeout: time.Duration(c.SessionTimeoutSeconds) * time.Second, PropagateRequestCancellation: true})
+	guarded := sessionLimit(mcpHandler, s, c.MaxSessions)
+	h := limits.New(c.RequestsPerMinute, c.RateLimitBurst, c.TrustedProxyCIDRs).Middleware(protect(guarded, c))
+	httpServer := &http.Server{Addr: c.Listen, Handler: h, ReadTimeout: time.Duration(c.ReadTimeoutSeconds) * time.Second, ReadHeaderTimeout: time.Duration(c.ReadHeaderTimeoutSeconds) * time.Second, WriteTimeout: time.Duration(c.WriteTimeoutSeconds) * time.Second, IdleTimeout: time.Duration(c.IdleTimeoutSeconds) * time.Second, MaxHeaderBytes: 1 << 20}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
@@ -126,7 +132,12 @@ func main() {
 		_ = httpServer.Shutdown(shutdown)
 	}()
 	log.Printf("MCP Streamable HTTP on http://%s/mcp; root=%s", c.Listen, c.BaseDir)
-	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	ln, err := net.Listen("tcp", c.Listen)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ln = &limitedListener{Listener: ln, slots: make(chan struct{}, c.MaxConnections)}
+	if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
 }
@@ -160,4 +171,65 @@ func originAllowed(origin string, allowed []string) bool {
 		}
 	}
 	return false
+}
+
+type limitedListener struct {
+	net.Listener
+	slots chan struct{}
+}
+
+func (l *limitedListener) Accept() (net.Conn, error) {
+	l.slots <- struct{}{}
+	c, e := l.Listener.Accept()
+	if e != nil {
+		<-l.slots
+		return nil, e
+	}
+	return &limitedConn{Conn: c, release: func() { <-l.slots }}, nil
+}
+
+type temporaryError struct{}
+
+func (temporaryError) Error() string   { return "connection limit reached" }
+func (temporaryError) Temporary() bool { return true }
+
+type limitedConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *limitedConn) Close() error { e := c.Conn.Close(); c.once.Do(c.release); return e }
+
+type sessionAdmission struct {
+	mu       sync.Mutex
+	starting int
+}
+
+func sessionLimit(next http.Handler, server *mcp.Server, max int) http.Handler {
+	admission := &sessionAdmission{}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.Header.Get("Mcp-Session-Id") != "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		admission.mu.Lock()
+		n := 0
+		for range server.Sessions() {
+			n++
+		}
+		if n+admission.starting >= max {
+			admission.mu.Unlock()
+			http.Error(w, "session limit reached", http.StatusServiceUnavailable)
+			return
+		}
+		admission.starting++
+		admission.mu.Unlock()
+		defer func() {
+			admission.mu.Lock()
+			admission.starting--
+			admission.mu.Unlock()
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
