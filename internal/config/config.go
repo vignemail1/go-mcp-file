@@ -73,6 +73,15 @@ type Config struct {
 }
 
 func Load(name string) (Config, error) {
+	return load(name, false)
+}
+
+// LoadForStdio loads configuration for stdio transport, where HTTP settings do not apply.
+func LoadForStdio(name string) (Config, error) {
+	return load(name, true)
+}
+
+func load(name string, stdio bool) (Config, error) {
 	f, err := os.Open(name)
 	if err != nil {
 		return Config{}, err
@@ -161,7 +170,7 @@ func Load(name string) (Config, error) {
 		return Config{}, errors.New("default_root must exactly identify a configured root")
 	}
 	c.BaseDir = c.Roots[0].Path // compatibility for existing single-root sandbox/logging callers
-	if c.Metrics.Enabled {
+	if !stdio && c.Metrics.Enabled {
 		if c.Metrics.Listen == "" {
 			c.Metrics.Listen = "127.0.0.1:9090"
 		}
@@ -173,18 +182,23 @@ func Load(name string) (Config, error) {
 			return Config{}, errors.New("metrics listener must use an explicit loopback IP; external exposure is unsafe")
 		}
 	}
-	if c.Listen == "" {
-		c.Listen = "127.0.0.1:8080"
-	}
-	host, _, err := validateListenAddress(c.Listen)
-	if err != nil {
-		return Config{}, fmt.Errorf("invalid listen address: %w", err)
-	}
-	if c.AuthTokenEnv != "" {
-		c.Token = os.Getenv(c.AuthTokenEnv)
-	}
-	if c.Token == "" && !isLoopback(host) {
-		return Config{}, errors.New("a non-empty auth token is required on non-loopback listeners")
+	if stdio {
+		c.Metrics.Enabled = false
+		c.Listen = ""
+	} else {
+		if c.Listen == "" {
+			c.Listen = "127.0.0.1:8080"
+		}
+		host, _, err := validateListenAddress(c.Listen)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid listen address: %w", err)
+		}
+		if c.AuthTokenEnv != "" {
+			c.Token = os.Getenv(c.AuthTokenEnv)
+		}
+		if c.Token == "" && !isLoopback(host) {
+			return Config{}, errors.New("a non-empty auth token is required on non-loopback listeners")
+		}
 	}
 	if c.MaxFileBytes == 0 {
 		c.MaxFileBytes = 10 << 20
@@ -198,12 +212,25 @@ func Load(name string) (Config, error) {
 	if c.MaxListEntries < 1 || c.MaxListEntries > 100000 {
 		return Config{}, errors.New("max_list_entries must be between 1 and 100000")
 	}
-	for _, origin := range c.AllowedOrigins {
-		if origin != "*" && !strings.HasPrefix(origin, "http://") && !strings.HasPrefix(origin, "https://") {
-			return Config{}, errors.New("allowed origins must be HTTP(S) origins")
+	if !stdio {
+		for _, origin := range c.AllowedOrigins {
+			if origin != "*" && !strings.HasPrefix(origin, "http://") && !strings.HasPrefix(origin, "https://") {
+				return Config{}, errors.New("allowed origins must be HTTP(S) origins")
+			}
 		}
 	}
-	defaults := map[*int]int{&c.ReadTimeoutSeconds: 30, &c.ReadHeaderTimeoutSeconds: 10, &c.WriteTimeoutSeconds: 60, &c.IdleTimeoutSeconds: 120, &c.MaxConnections: 128, &c.MaxSessions: 128, &c.SessionTimeoutSeconds: 900, &c.RequestsPerMinute: 120, &c.RateLimitBurst: 30, &c.MaxConcurrentDiskOps: 8, &c.MaxListDepth: 16, &c.MaxListWork: 10000}
+	defaults := map[*int]int{&c.MaxConcurrentDiskOps: 8, &c.MaxListDepth: 16, &c.MaxListWork: 10000}
+	if !stdio {
+		defaults[&c.ReadTimeoutSeconds] = 30
+		defaults[&c.ReadHeaderTimeoutSeconds] = 10
+		defaults[&c.WriteTimeoutSeconds] = 60
+		defaults[&c.IdleTimeoutSeconds] = 120
+		defaults[&c.MaxConnections] = 128
+		defaults[&c.MaxSessions] = 128
+		defaults[&c.SessionTimeoutSeconds] = 900
+		defaults[&c.RequestsPerMinute] = 120
+		defaults[&c.RateLimitBurst] = 30
+	}
 	for ptr, value := range defaults {
 		if *ptr == 0 {
 			*ptr = value
@@ -212,18 +239,22 @@ func Load(name string) (Config, error) {
 			return Config{}, errors.New("resource control settings must be positive")
 		}
 	}
-	if c.MaxRequestBodyBytes == 0 {
-		c.MaxRequestBodyBytes = 4 << 20
-	}
-	if c.MaxRequestBodyBytes < 1024 || c.MaxRequestBodyBytes > 64<<20 {
-		return Config{}, errors.New("max_request_body_bytes must be 1 KiB..64 MiB")
+	if !stdio {
+		if c.MaxRequestBodyBytes == 0 {
+			c.MaxRequestBodyBytes = 4 << 20
+		}
+		if c.MaxRequestBodyBytes < 1024 || c.MaxRequestBodyBytes > 64<<20 {
+			return Config{}, errors.New("max_request_body_bytes must be 1 KiB..64 MiB")
+		}
 	}
 	if c.MinFreeBytes < 0 || c.MaxStoredBytes < 0 {
 		return Config{}, errors.New("storage quotas cannot be negative")
 	}
-	for _, cidr := range c.TrustedProxyCIDRs {
-		if _, _, err := net.ParseCIDR(cidr); err != nil {
-			return Config{}, fmt.Errorf("invalid trusted proxy CIDR: %w", err)
+	if !stdio {
+		for _, cidr := range c.TrustedProxyCIDRs {
+			if _, _, err := net.ParseCIDR(cidr); err != nil {
+				return Config{}, fmt.Errorf("invalid trusted proxy CIDR: %w", err)
+			}
 		}
 	}
 	return c, nil

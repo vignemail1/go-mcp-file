@@ -17,6 +17,25 @@ func loadConfig(t *testing.T, extra string) (Config, error) {
 	}
 	return Load(path)
 }
+func TestStdioConfigIgnoresHTTPSettingsAndDisablesMetrics(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(t.TempDir(), "config.json")
+	body := `{"base_dir":"` + root + `","listen":"not-an-http-address","auth_token_env":"MISSING_STDIO_TOKEN","allowed_origins":["invalid-origin"],"metrics":{"enabled":true,"listen":"not-an-address"},"max_connections":-1,"requests_per_minute":-1,"trusted_proxy_cidrs":["not-a-cidr"]}`
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadForStdio(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Metrics.Enabled {
+		t.Fatal("metrics must be disabled for stdio transport")
+	}
+	if c.MaxConcurrentDiskOps != 8 || c.MaxListDepth != 16 || c.MaxListWork != 10000 {
+		t.Fatalf("stdio file-operation defaults not applied: %+v", c)
+	}
+}
+
 func TestPermissionsDefaultsAndOverrides(t *testing.T) {
 	c, err := loadConfig(t, "")
 	if err != nil {

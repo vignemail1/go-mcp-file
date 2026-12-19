@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -107,8 +108,15 @@ type StatusOutput struct {
 
 func main() {
 	name := flag.String("config", "config.json", "configuration JSON file")
+	stdio := flag.Bool("stdio", false, "use MCP stdio transport instead of HTTP")
 	flag.Parse()
-	c, err := config.Load(*name)
+	var c config.Config
+	var err error
+	if *stdio {
+		c, err = config.LoadForStdio(*name)
+	} else {
+		c, err = config.Load(*name)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -147,7 +155,11 @@ func main() {
 		}
 		return st, rootPolicies[id], id, nil
 	}
-	s := mcp.NewServer(&mcp.Implementation{Name: "go-mcp-file", Version: "0.1.0"}, nil)
+	serverOptions := &mcp.ServerOptions{}
+	if *stdio {
+		serverOptions.Logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "go-mcp-file", Version: "0.1.0"}, serverOptions)
 	mcp.AddTool(s, &mcp.Tool{Name: "read_file", Description: "Read a bounded range from a regular file inside base_dir with SHA-256 and metadata; binary content requires base64"}, func(ctx context.Context, r *mcp.CallToolRequest, in ReadInput) (result *mcp.CallToolResult, output any, callErr error) {
 		event := auditEvent(auditLog, r, "read", in.Path)
 		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
@@ -475,6 +487,14 @@ func main() {
 		}
 		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{content}}, nil
 	})
+	if *stdio {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := s.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
+			log.Fatal(err)
+		}
+		return
+	}
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{MaxRequestBodyBytes: c.MaxRequestBodyBytes, SessionTimeout: time.Duration(c.SessionTimeoutSeconds) * time.Second, PropagateRequestCancellation: true})
 	guarded := sessionLimit(mcpHandler, s, c.MaxSessions)
 	h := auditRemote(auditLog, limits.New(c.RequestsPerMinute, c.RateLimitBurst, c.TrustedProxyCIDRs).Middleware(protect(guarded, c)))
