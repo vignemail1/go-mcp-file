@@ -1,17 +1,27 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
+func jsonString(t *testing.T, value string) string {
+	t.Helper()
+	b, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func loadConfig(t *testing.T, extra string) (Config, error) {
 	t.Helper()
 	root := t.TempDir()
 	path := filepath.Join(t.TempDir(), "config.json")
-	body := `{"base_dir":` + `"` + root + `"` + `,"listen":"127.0.0.1:8080"` + extra + `}`
+	body := `{"base_dir":` + jsonString(t, root) + `,"listen":"127.0.0.1:8080"` + extra + `}`
 	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +30,7 @@ func loadConfig(t *testing.T, extra string) (Config, error) {
 func TestStdioConfigIgnoresHTTPSettingsAndDisablesMetrics(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(t.TempDir(), "config.json")
-	body := `{"base_dir":"` + root + `","listen":"not-an-http-address","auth_token_env":"MISSING_STDIO_TOKEN","allowed_origins":["invalid-origin"],"metrics":{"enabled":true,"listen":"not-an-address"},"max_connections":-1,"requests_per_minute":-1,"trusted_proxy_cidrs":["not-a-cidr"]}`
+	body := `{"base_dir":` + jsonString(t, root) + `,"listen":"not-an-http-address","auth_token_env":"MISSING_STDIO_TOKEN","allowed_origins":["invalid-origin"],"metrics":{"enabled":true,"listen":"not-an-address"},"max_connections":-1,"requests_per_minute":-1,"trusted_proxy_cidrs":["not-a-cidr"]}`
 	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +137,7 @@ func TestLegacyBaseDirBecomesDefaultRoot(t *testing.T) {
 
 func TestMultipleRootsAndPolicies(t *testing.T) {
 	a, b := t.TempDir(), t.TempDir()
-	body := `{"roots":[{"id":"docs","path":"` + a + `","include_files":["public/**"],"exclude_files":["public/private/**"]},{"id":"archive","path":"` + b + `","access":{"read":true,"list":true,"write":false,"delete":false}}],"default_root":"archive","listen":"127.0.0.1:8080"}`
+	body := `{"roots":[{"id":"docs","path":` + jsonString(t, a) + `,"include_files":["public/**"],"exclude_files":["public/private/**"]},{"id":"archive","path":` + jsonString(t, b) + `,"access":{"read":true,"list":true,"write":false,"delete":false}}],"default_root":"archive","listen":"127.0.0.1:8080"}`
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 		t.Fatal(err)
@@ -146,7 +156,7 @@ func TestRootIDsRejectAmbiguousAndReservedValues(t *testing.T) {
 	for _, ids := range [][]string{{"data", "DATA"}, {"."}, {".."}, {"@main"}, {"mcp-file"}, {"a/b"}, {"a b"}, {".hidden"}} {
 		rs := ""
 		for _, id := range ids {
-			rs += `{"id":"` + id + `","path":"` + root + `"},`
+			rs += `{"id":"` + id + `","path":` + jsonString(t, root) + `},`
 		}
 		rs = strings.TrimSuffix(rs, ",")
 		body := `{"roots":[` + rs + `],"listen":"127.0.0.1:8080"}`

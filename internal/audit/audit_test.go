@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -45,6 +46,9 @@ func TestAuditDeniedAndSafePath(t *testing.T) {
 	}
 }
 func TestAuditFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not expose POSIX file mode permissions")
+	}
 	p := filepath.Join(t.TempDir(), "audit.jsonl")
 	l, e := Open(p)
 	if e != nil {

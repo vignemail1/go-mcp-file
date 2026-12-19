@@ -654,7 +654,7 @@ func (s Store) RestoreContext(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !metaInfo.Mode().IsRegular() || metaInfo.Mode().Perm()&0077 != 0 {
+	if !metaInfo.Mode().IsRegular() || !privateFileMode(metaInfo.Mode()) {
 		return "", errors.New("unsafe trash metadata permissions")
 	}
 	b, err := os.ReadFile(metaPath)
@@ -684,7 +684,7 @@ func (s Store) RestoreContext(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !pi.Mode().IsRegular() || pi.Mode().Perm()&0077 != 0 {
+	if !pi.Mode().IsRegular() || !privateFileMode(pi.Mode()) {
 		return "", errors.New("unsafe trash payload")
 	}
 	f, err := os.Open(payload)
