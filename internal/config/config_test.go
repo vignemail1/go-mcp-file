@@ -1,0 +1,38 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func loadConfig(t *testing.T, extra string) (Config, error) {
+	t.Helper()
+	root := t.TempDir()
+	path := filepath.Join(t.TempDir(), "config.json")
+	body := `{"base_dir":` + `"` + root + `"` + `,"listen":"127.0.0.1:8080"` + extra + `}`
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return Load(path)
+}
+func TestPermissionsDefaultsAndOverrides(t *testing.T) {
+	c, err := loadConfig(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Permissions.Read || !c.Permissions.List || !c.Permissions.Write || !c.Permissions.Delete {
+		t.Fatalf("unexpected defaults: %+v", c.Permissions)
+	}
+	c, err = loadConfig(t, `,"read_only":true,"permissions":{"read":true,"list":true,"write":false,"delete":false}`)
+	if err != nil || !c.ReadOnly || c.Permissions.Write || c.Permissions.Delete {
+		t.Fatalf("config=%+v err=%v", c, err)
+	}
+}
+func TestPermissionsRejectContradictoryReadOnly(t *testing.T) {
+	_, err := loadConfig(t, `,"read_only":true,"permissions":{"read":true,"list":true,"write":true,"delete":false}`)
+	if err == nil || !strings.Contains(err.Error(), "read_only") {
+		t.Fatalf("expected read_only contradiction error, got %v", err)
+	}
+}

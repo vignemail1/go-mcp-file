@@ -23,6 +23,17 @@ Pour écouter hors loopback, définir `auth_token_env` et le secret dans cette v
 - `write_file`: `path`, `content`, `encoding`, `overwrite` (faux par défaut), `create_parents` (faux par défaut). Écriture atomique en mode 0600.
 - `delete_file`: `path`; fichiers réguliers uniquement, jamais les dossiers ou liens.
 
+### Permissions d’opération
+
+Les anciennes configurations conservent le comportement permissif historique : en l’absence de `permissions`, lecture, listing, écriture et suppression sont activés. Configurez-les indépendamment, par exemple pour un accès strictement consultatif :
+
+```json
+"read_only": true,
+"permissions": {"read": true, "list": true, "write": false, "delete": false}
+```
+
+`read_only` doit être cohérent avec `permissions` : il refuse le démarrage si `write` ou `delete` vaut `true`. Les opérations désactivées répondent avec l’erreur MCP stable `PERMISSION_DENIED` et ne touchent pas aux fichiers.
+
 Les chemins sont relatifs au dossier racine et utilisent `/`. Les chemins absolus, `..`, les liens symboliques et les fichiers spéciaux sont refusés. Les lectures/écritures sont bornées par `max_file_bytes` et les listings par `max_list_entries`.
 
 ## Confinement natif obligatoire

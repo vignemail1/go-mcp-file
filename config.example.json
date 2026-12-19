@@ -4,5 +4,12 @@
   "auth_token_env": "MCP_FILE_TOKEN",
   "max_file_bytes": 10485760,
   "max_list_entries": 1000,
-  "allowed_origins": []
+  "allowed_origins": [],
+  "read_only": false,
+  "permissions": {
+    "read": true,
+    "list": true,
+    "write": true,
+    "delete": true
+  }
 }
