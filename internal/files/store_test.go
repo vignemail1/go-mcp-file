@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -75,4 +76,49 @@ func TestListDepthAndWorkLimits(t *testing.T) {
 	if _, err = s.List("", true); err == nil {
 		t.Fatal("expected work bound")
 	}
+}
+
+func TestSymlinkTraversalDeniedForAllOperations(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privileges")
+	}
+	root, outside := t.TempDir(), t.TempDir()
+	secret := filepath.Join(outside, "secret")
+	if err := os.WriteFile(secret, []byte("do not touch"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	s := Store{Root: root, MaxBytes: 1024, MaxEntries: 10}
+	if _, err := s.Read("escape/secret", ""); !errors.Is(err, ErrOutside) {
+		t.Errorf("read followed symlink: %v", err)
+	}
+	if err := s.Write("escape/new", "bad", "", false, false); !errors.Is(err, ErrOutside) {
+		t.Errorf("write followed symlink: %v", err)
+	}
+	if err := s.Delete("escape/secret"); !errors.Is(err, ErrOutside) {
+		t.Errorf("delete followed symlink: %v", err)
+	}
+	if got, err := os.ReadFile(secret); err != nil || string(got) != "do not touch" {
+		t.Fatalf("outside target changed: %q, %v", got, err)
+	}
+}
+
+func FuzzResolveStaysWithinRoot(f *testing.F) {
+	for _, seed := range []string{"file.txt", "a/b", "../outside", "/etc/passwd", `C:\\outside`, "a/../../b", "", ".", "..", "a\\b"} {
+		f.Add(seed)
+	}
+	root := f.TempDir()
+	s := Store{Root: root}
+	f.Fuzz(func(t *testing.T, name string) {
+		resolved, err := s.Resolve(name, true)
+		if err != nil {
+			return
+		}
+		rel, err := filepath.Rel(root, resolved)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+			t.Fatalf("Resolve(%q) escaped root: %q (%v)", name, resolved, err)
+		}
+	})
 }
