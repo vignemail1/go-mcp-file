@@ -53,6 +53,15 @@ type ListInput struct {
 	Limit     int    `json:"limit,omitempty"`
 	Cursor    string `json:"cursor,omitempty"`
 }
+type DirectoryInput struct {
+	Path          string `json:"path"`
+	CreateParents bool   `json:"create_parents,omitempty"`
+}
+type TransferInput struct {
+	Source        string `json:"source"`
+	Destination   string `json:"destination"`
+	CreateParents bool   `json:"create_parents,omitempty"`
+}
 type WriteInput struct {
 	Path           string `json:"path"`
 	Content        string `json:"content"`
@@ -142,6 +151,81 @@ func main() {
 		data, _ := json.Marshal(page)
 		return text(string(data)), nil, nil
 	})
+	mcp.AddTool(s, &mcp.Tool{Name: "stat_file", Description: "Read regular-file metadata and optionally a bounded SHA-256"}, func(ctx context.Context, r *mcp.CallToolRequest, in StatInput) (result *mcp.CallToolResult, output any, callErr error) {
+		event := auditEvent(auditLog, r, "stat", in.Path)
+		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
+		defer func() {
+			event.ErrorCode = errorCode(callErr)
+			if callErr == nil {
+				event.Outcome = "success"
+			}
+			auditLog.Record(event)
+		}()
+		if err := requirePermission(c.Permissions.Read, "read"); err != nil {
+			return nil, nil, err
+		}
+		v, err := store.StatContext(ctx, in.Path, in.Hash)
+		if err != nil {
+			return nil, nil, err
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, nil, err
+		}
+		return text(string(b)), nil, nil
+	})
+	mcp.AddTool(s, &mcp.Tool{Name: "search_files", Description: "Find regular files by bounded name/path glob under base_dir"}, func(ctx context.Context, r *mcp.CallToolRequest, in SearchFilesInput) (result *mcp.CallToolResult, output any, callErr error) {
+		event := auditEvent(auditLog, r, "search_files", in.Path)
+		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
+		defer func() {
+			event.ErrorCode = errorCode(callErr)
+			if callErr == nil {
+				event.Outcome = "success"
+			}
+			auditLog.Record(event)
+		}()
+		if err := requirePermission(c.Permissions.List, "list"); err != nil {
+			return nil, nil, err
+		}
+		if in.Limit == 0 {
+			in.Limit = c.MaxListEntries
+		}
+		v, err := store.SearchFilesContext(ctx, in.Path, in.Pattern, in.Limit)
+		if err != nil {
+			return nil, nil, err
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, nil, err
+		}
+		return text(string(b)), nil, nil
+	})
+	mcp.AddTool(s, &mcp.Tool{Name: "search_content", Description: "Search literal UTF-8 text in bounded regular files; binary files are skipped"}, func(ctx context.Context, r *mcp.CallToolRequest, in SearchContentInput) (result *mcp.CallToolResult, output any, callErr error) {
+		event := auditEvent(auditLog, r, "search_content", in.Path)
+		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
+		defer func() {
+			event.ErrorCode = errorCode(callErr)
+			if callErr == nil {
+				event.Outcome = "success"
+			}
+			auditLog.Record(event)
+		}()
+		if err := requirePermission(c.Permissions.Read, "read"); err != nil {
+			return nil, nil, err
+		}
+		if in.Limit == 0 {
+			in.Limit = c.MaxListEntries
+		}
+		v, err := store.SearchContentContext(ctx, in.Path, in.Query, in.Limit, in.ContextBytes)
+		if err != nil {
+			return nil, nil, err
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, nil, err
+		}
+		return text(string(b)), nil, nil
+	})
 	mcp.AddTool(s, &mcp.Tool{Name: "write_file", Description: "Atomically write a regular file inside base_dir; existing files require overwrite=true and may use expected_sha256 for compare-and-write"}, func(ctx context.Context, r *mcp.CallToolRequest, in WriteInput) (result *mcp.CallToolResult, output any, callErr error) {
 		event := auditEvent(auditLog, r, "write", in.Path)
 		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
@@ -200,6 +284,63 @@ func main() {
 		}
 		return text("restored: " + path), nil, nil
 	})
+	mcp.AddTool(s, &mcp.Tool{Name: "create_directory", Description: "Create a confined directory; missing parents are created only with create_parents=true"}, func(ctx context.Context, r *mcp.CallToolRequest, in DirectoryInput) (result *mcp.CallToolResult, output any, callErr error) {
+		event := auditEvent(auditLog, r, "create_directory", in.Path)
+		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
+		defer func() {
+			event.ErrorCode = errorCode(callErr)
+			if callErr == nil {
+				event.Outcome = "success"
+			}
+			auditLog.Record(event)
+		}()
+		if err := requirePermission(c.Permissions.Write, "create_directory"); err != nil {
+			return nil, nil, err
+		}
+		if err := store.CreateDirectoryContext(ctx, in.Path, in.CreateParents); err != nil {
+			return nil, nil, err
+		}
+		return text("created: " + in.Path), nil, nil
+	})
+	mcp.AddTool(s, &mcp.Tool{Name: "move_file", Description: "Atomically move a regular file within base_dir; destination is never overwritten"}, func(ctx context.Context, r *mcp.CallToolRequest, in TransferInput) (result *mcp.CallToolResult, output any, callErr error) {
+		event := auditEvent(auditLog, r, "move_file", in.Source+" -> "+in.Destination)
+		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
+		defer func() {
+			event.ErrorCode = errorCode(callErr)
+			if callErr == nil {
+				event.Outcome = "success"
+			}
+			auditLog.Record(event)
+		}()
+		if err := requirePermission(c.Permissions.Write, "move"); err != nil {
+			return nil, nil, err
+		}
+		if err := requirePermission(c.Permissions.Delete, "move"); err != nil {
+			return nil, nil, err
+		}
+		if err := store.MoveContext(ctx, in.Source, in.Destination, in.CreateParents); err != nil {
+			return nil, nil, err
+		}
+		return text("moved: " + in.Source + " -> " + in.Destination), nil, nil
+	})
+	mcp.AddTool(s, &mcp.Tool{Name: "copy_file", Description: "Copy a bounded regular file within base_dir; destination is never overwritten"}, func(ctx context.Context, r *mcp.CallToolRequest, in TransferInput) (result *mcp.CallToolResult, output any, callErr error) {
+		event := auditEvent(auditLog, r, "copy_file", in.Source+" -> "+in.Destination)
+		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
+		defer func() {
+			event.ErrorCode = errorCode(callErr)
+			if callErr == nil {
+				event.Outcome = "success"
+			}
+			auditLog.Record(event)
+		}()
+		if err := requirePermission(c.Permissions.Write, "copy"); err != nil {
+			return nil, nil, err
+		}
+		if err := store.CopyContext(ctx, in.Source, in.Destination, in.CreateParents); err != nil {
+			return nil, nil, err
+		}
+		return text("copied: " + in.Source + " -> " + in.Destination), nil, nil
+	})
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{MaxRequestBodyBytes: c.MaxRequestBodyBytes, SessionTimeout: time.Duration(c.SessionTimeoutSeconds) * time.Second, PropagateRequestCancellation: true})
 	guarded := sessionLimit(mcpHandler, s, c.MaxSessions)
 	h := auditRemote(auditLog, limits.New(c.RequestsPerMinute, c.RateLimitBurst, c.TrustedProxyCIDRs).Middleware(protect(guarded, c)))
@@ -239,7 +380,7 @@ func protect(next http.Handler, c config.Config) http.Handler {
 			origin := r.Header.Get("Origin")
 			if origin != "" && !originAllowed(origin, c.AllowedOrigins) {
 				http.Error(w, "origin denied", http.StatusForbidden)
-				return
+					return
 			}
 		}
 		mux.ServeHTTP(w, r)

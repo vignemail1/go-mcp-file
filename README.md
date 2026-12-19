@@ -1,6 +1,6 @@
 # go-mcp-file
 
-Serveur **MCP Streamable HTTP en Go** exposant uniquement les fichiers d’un dossier configuré, avec les outils `read_file`, `list_file`, `write_file`, `delete_file` et `restore_file`.
+Serveur **MCP Streamable HTTP en Go** exposant uniquement les fichiers d’un dossier configuré, avec les outils `read_file`, `list_file`, `write_file`, `create_directory`, `move_file`, `copy_file`, `delete_file` et `restore_file`.
 
 ## Démarrage
 
@@ -21,6 +21,8 @@ Pour écouter hors loopback, définir `auth_token_env` et le secret dans cette v
 - `read_file`: `path`, `offset`, `length`, `metadata_only`, `encoding` (`utf8` par défaut ou `base64`). La réponse inclut size, modtime UTC, SHA-256 complet et truncated; une lecture UTF-8 refuse le contenu non UTF-8. `length=0` utilise la borne max_file_bytes.
 - `list_file`: `path` optionnel, `recursive` (faux par défaut), `limit` et `cursor` optionnels; résultat JSON `{entries,next_cursor}`. Le curseur opaque est signé et lié au chemin/options du listing; max_list_entries borne aussi une page.
 - `write_file`: `path`, `content`, `encoding`, `overwrite` (faux par défaut), `create_parents` (faux par défaut). Écriture atomique en mode 0600.
+- `create_directory`: `path`, `create_parents` (faux par défaut); crée des répertoires uniquement dans la racine, en mode 0700.
+- `move_file` / `copy_file`: `source`, `destination`, `create_parents` (faux par défaut). Déplacement atomique sans remplacement; copie de fichiers réguliers uniquement, plafonnée par `max_file_bytes`, `max_stored_bytes` et `min_free_bytes`; destinations existantes refusées. Le déplacement exige `permissions.write` et `permissions.delete`; création/copie exigent `permissions.write`.
 - `delete_file`: `path`; déplace les fichiers réguliers dans le répertoire privé `.mcp-trash` et renvoie un identifiant de restauration opaque. Aucun effacement permanent.
 - `restore_file`: `restore_id`; restaure le fichier seulement si le chemin d’origine est libre (sans écrasement). Métadonnées horodatées et contrôle SHA-256; `.mcp-trash` est exclu du listing et des opérations utilisateur.
 
@@ -74,6 +76,6 @@ File-tool requests are emitted as one JSON object per line to stderr by default.
 
 - `stat_file`: `path`, `hash` facultatif. Renvoie taille, mode, modifié en UTC et, si demandé, SHA-256 limité à `max_file_bytes` (champ `hash_truncated` indique un fichier plus grand).
 - `search_files`: `path` (racine facultative), motif glob `pattern` (nom de fichier ou chemin relatif), `limit` optionnel. Respecte `max_list_depth`, `max_list_work` et `max_list_entries`; aucun curseur de page n'est émis.
-- `search_content`: `path`, chaîne littérale UTF-8 `query`, `limit`, `context_bytes` (0–512). Les fichiers binaires sont ignorés; aucun motif regex n'est accepté. Le nombre de fichiers lus, la profondeur et le travail sont bornés; chaque fichier est plafonné à 1 Mio (ou `max_file_bytes` si plus petit), et les fichiers dépassant cette limite sont ignorés avec `truncated=true`.
+- `search_content`: `path` (racine facultative), chaîne littérale UTF-8 `query`, `limit`, `context_bytes` (0–512). Les fichiers binaires sont ignorés; aucun motif regex n'est accepté. Le nombre de fichiers lus, la profondeur et le travail sont bornés; chaque fichier est plafonné à 1 Mio (ou `max_file_bytes` si plus petit), et les fichiers dépassant cette limite sont ignorés avec `truncated=true`.
 
 `stat_file` et `search_content` exigent `permissions.read`; `search_files` exige `permissions.list`. Ces outils sont en lecture seule et produisent des événements d'audit.
