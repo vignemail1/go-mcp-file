@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/vignemail1/go-mcp-file/internal/audit"
 	"github.com/vignemail1/go-mcp-file/internal/config"
 	"github.com/vignemail1/go-mcp-file/internal/files"
 	"github.com/vignemail1/go-mcp-file/internal/limits"
@@ -77,9 +79,24 @@ func main() {
 	if parent {
 		return
 	}
+	auditLog, err := audit.Open(c.AuditFile)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer auditLog.Close()
 	store := files.Store{Root: c.BaseDir, MaxBytes: c.MaxFileBytes, MaxEntries: c.MaxListEntries, MaxDepth: c.MaxListDepth, MaxWork: c.MaxListWork, MaxStoredBytes: c.MaxStoredBytes, MinFreeBytes: c.MinFreeBytes, DiskSlots: make(chan struct{}, c.MaxConcurrentDiskOps)}
 	s := mcp.NewServer(&mcp.Implementation{Name: "go-mcp-file", Version: "0.1.0"}, nil)
-	mcp.AddTool(s, &mcp.Tool{Name: "read_file", Description: "Read a regular file inside base_dir as UTF-8 or base64"}, func(ctx context.Context, r *mcp.CallToolRequest, in ReadInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "read_file", Description: "Read a regular file inside base_dir as UTF-8 or base64"}, func(ctx context.Context, r *mcp.CallToolRequest, in ReadInput) (result *mcp.CallToolResult, output any, callErr error) {
+		event := auditEvent(auditLog, r, "read", in.Path)
+		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
+		defer func() {
+			event.Bytes = int64(lenResult(result))
+			event.ErrorCode = errorCode(callErr)
+			if callErr == nil {
+				event.Outcome = "success"
+			}
+			auditLog.Record(event)
+		}()
 		if err := requirePermission(c.Permissions.Read, "read"); err != nil {
 			return nil, nil, err
 		}
@@ -89,7 +106,17 @@ func main() {
 		}
 		return text(content), nil, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "list_file", Description: "List files and directories inside base_dir"}, func(ctx context.Context, r *mcp.CallToolRequest, in ListInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_file", Description: "List files and directories inside base_dir"}, func(ctx context.Context, r *mcp.CallToolRequest, in ListInput) (result *mcp.CallToolResult, output any, callErr error) {
+		event := auditEvent(auditLog, r, "list", in.Path)
+		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
+		defer func() {
+			event.Bytes = int64(lenResult(result))
+			event.ErrorCode = errorCode(callErr)
+			if callErr == nil {
+				event.Outcome = "success"
+			}
+			auditLog.Record(event)
+		}()
 		if err := requirePermission(c.Permissions.List, "list"); err != nil {
 			return nil, nil, err
 		}
@@ -100,7 +127,17 @@ func main() {
 		data, _ := json.Marshal(entries)
 		return text(string(data)), nil, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "write_file", Description: "Atomically write a regular file inside base_dir"}, func(ctx context.Context, r *mcp.CallToolRequest, in WriteInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "write_file", Description: "Atomically write a regular file inside base_dir"}, func(ctx context.Context, r *mcp.CallToolRequest, in WriteInput) (result *mcp.CallToolResult, output any, callErr error) {
+		event := auditEvent(auditLog, r, "write", in.Path)
+		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
+		defer func() {
+			event.Bytes = int64(len(in.Content))
+			event.ErrorCode = errorCode(callErr)
+			if callErr == nil {
+				event.Outcome = "success"
+			}
+			auditLog.Record(event)
+		}()
 		if err := requirePermission(c.Permissions.Write, "write"); err != nil {
 			return nil, nil, err
 		}
@@ -109,7 +146,16 @@ func main() {
 		}
 		return text(fmt.Sprintf("written: %s", in.Path)), nil, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "delete_file", Description: "Delete a regular file inside base_dir (directories and links are refused)"}, func(ctx context.Context, r *mcp.CallToolRequest, in PathInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "delete_file", Description: "Delete a regular file inside base_dir (directories and links are refused)"}, func(ctx context.Context, r *mcp.CallToolRequest, in PathInput) (result *mcp.CallToolResult, output any, callErr error) {
+		event := auditEvent(auditLog, r, "delete", in.Path)
+		event.ClientAddress, _ = ctx.Value(auditAddressKey{}).(string)
+		defer func() {
+			event.ErrorCode = errorCode(callErr)
+			if callErr == nil {
+				event.Outcome = "success"
+			}
+			auditLog.Record(event)
+		}()
 		if err := requirePermission(c.Permissions.Delete, "delete"); err != nil {
 			return nil, nil, err
 		}
@@ -120,7 +166,7 @@ func main() {
 	})
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{MaxRequestBodyBytes: c.MaxRequestBodyBytes, SessionTimeout: time.Duration(c.SessionTimeoutSeconds) * time.Second, PropagateRequestCancellation: true})
 	guarded := sessionLimit(mcpHandler, s, c.MaxSessions)
-	h := limits.New(c.RequestsPerMinute, c.RateLimitBurst, c.TrustedProxyCIDRs).Middleware(protect(guarded, c))
+	h := auditRemote(auditLog, limits.New(c.RequestsPerMinute, c.RateLimitBurst, c.TrustedProxyCIDRs).Middleware(protect(guarded, c)))
 	httpServer := &http.Server{Addr: c.Listen, Handler: h, ReadTimeout: time.Duration(c.ReadTimeoutSeconds) * time.Second, ReadHeaderTimeout: time.Duration(c.ReadHeaderTimeoutSeconds) * time.Second, WriteTimeout: time.Duration(c.WriteTimeoutSeconds) * time.Second, IdleTimeout: time.Duration(c.IdleTimeoutSeconds) * time.Second, MaxHeaderBytes: 1 << 20}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -231,5 +277,56 @@ func sessionLimit(next http.Handler, server *mcp.Server, max int) http.Handler {
 			admission.mu.Unlock()
 		}()
 		next.ServeHTTP(w, r)
+	})
+}
+
+func lenResult(r *mcp.CallToolResult) int {
+	if r == nil {
+		return 0
+	}
+	n := 0
+	for _, c := range r.Content {
+		if t, ok := c.(*mcp.TextContent); ok {
+			n += len(t.Text)
+		}
+	}
+	return n
+}
+func errorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	if strings.Contains(err.Error(), "PERMISSION_DENIED") {
+		return "permission_denied"
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return "not_found"
+	}
+	if errors.Is(err, os.ErrExist) {
+		return "already_exists"
+	}
+	if errors.Is(err, files.ErrOutside) {
+		return "path_denied"
+	}
+	return "operation_failed"
+}
+func auditEvent(l *audit.Logger, r *mcp.CallToolRequest, op, path string) audit.Event {
+	e := audit.Event{Operation: op, Path: path, Outcome: "denied"}
+	if r != nil {
+		e.RequestID = r.GetID().Raw()
+		if x := r.GetExtra(); x != nil && x.Header != nil {
+			e.Caller = l.Fingerprint(strings.TrimPrefix(x.Header.Get("Authorization"), "Bearer "))
+		}
+	}
+	return e
+}
+
+type auditAddressKey struct{}
+
+func auditRemote(l *audit.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		addr := audit.Address(r.RemoteAddr)
+		ctx := context.WithValue(r.Context(), auditAddressKey{}, addr)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

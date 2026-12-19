@@ -63,3 +63,8 @@ La CI compile et teste sur Ubuntu, macOS et Windows. Les tests unitaires couvren
 ## HTTP and resource limits
 
 HTTP resource controls have bounded safe defaults and can be tuned in `config.example.json`: `max_request_body_bytes`, `read_timeout_seconds`, `read_header_timeout_seconds`, `write_timeout_seconds`, `idle_timeout_seconds`, `max_connections`, `max_sessions`, `session_timeout_seconds`, `requests_per_minute`, `rate_limit_burst`, `trusted_proxy_cidrs`, `max_concurrent_disk_ops`, `max_list_depth`, `max_list_work`, `min_free_bytes` and `max_stored_bytes`. Zero selects the documented default; invalid and negative values are rejected. Per-client throttling uses the TCP peer address unless it is in `trusted_proxy_cidrs`; only then may the first valid `X-Forwarded-For` address be used. The Streamable HTTP SDK owns session creation, protocol DELETE termination, and idle session closure. Disk operations are bounded, list walks honor cancellation/depth/work limits, and writes reject quota/free-space overcommit; free-space reservation is best-effort against concurrent external writers.
+
+
+## Structured security audit
+
+File-tool requests are emitted as one JSON object per line to stderr by default. Set `audit_file` to an append-only log path to use a file; the server creates/forces it to mode 0600 and fails startup if it cannot open it. Events include UTC timestamp, operation, request ID, peer address, a process-keyed caller token fingerprint, relative path, outcome/error code, and byte count where available. Raw bearer tokens, file content, base64, and host absolute paths are not logged.

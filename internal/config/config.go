@@ -43,6 +43,7 @@ type Config struct {
 	MaxListWork              int          `json:"max_list_work"`
 	MinFreeBytes             int64        `json:"min_free_bytes"`
 	MaxStoredBytes           int64        `json:"max_stored_bytes"`
+	AuditFile                string       `json:"audit_file,omitempty"`
 }
 
 func Load(name string) (Config, error) {

@@ -27,5 +27,6 @@
   "max_list_depth": 16,
   "max_list_work": 10000,
   "min_free_bytes": 0,
-  "max_stored_bytes": 0
+  "max_stored_bytes": 0,
+  "audit_file": ""
 }
