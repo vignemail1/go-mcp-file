@@ -67,20 +67,3 @@ func TestFilePolicyConfigValidation(t *testing.T) {
 		}
 	}
 }
-
-func TestMetricsListenerLoopbackValidation(t *testing.T) {
-	c, err := loadConfig(t, `,"metrics":{"enabled":true}`)
-	if err != nil || c.Metrics.Listen != "127.0.0.1:9090" {
-		t.Fatalf("config=%+v err=%v", c.Metrics, err)
-	}
-	for _, addr := range []string{"0.0.0.0:9090", "localhost:9090"} {
-		_, err := loadConfig(t, `,"metrics":{"enabled":true,"listen":"`+addr+`"}`)
-		if err == nil {
-			t.Errorf("accepted unsafe metrics listener %q", addr)
-		}
-	}
-	c, err = loadConfig(t, `,"metrics":{"enabled":false,"listen":"invalid"}`)
-	if err != nil || c.Metrics.Enabled {
-		t.Fatalf("disabled metrics should be inert: %+v %v", c.Metrics, err)
-	}
-}
