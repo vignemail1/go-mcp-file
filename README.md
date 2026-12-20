@@ -1,5 +1,7 @@
 # go-mcp-file
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 Serveur **MCP Streamable HTTP en Go** donnant accès aux fichiers de dossiers configurés. Il expose onze outils de gestion de fichiers et une ressource MCP en lecture seule (`mcp-file:///...`).
 
 ## Démarrage rapide
